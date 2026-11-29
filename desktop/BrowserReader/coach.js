@@ -1,5 +1,5 @@
 const boardLensCoach = (() => {
-    const defaults = {coachEnabled: false, coachMoves: 3, showArrows: true};
+    const defaults = {coachEnabled: false, coachMoves: 3};
     let settings = {...defaults};
     let snapshot = null;
     let boardVisible = false;
@@ -102,7 +102,6 @@ const boardLensCoach = (() => {
     });
 
     return {
-        get showArrows() { return settings.showArrows; },
         get candidateCount() { return settings.coachEnabled ? Number(settings.coachMoves) : null; },
         update(coach, hasHint = false) {
             snapshot = coach || null;

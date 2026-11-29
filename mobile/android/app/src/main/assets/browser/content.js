@@ -85,6 +85,7 @@
     else if(Object.hasOwn(hint[1],'evaluation')&&evalPanels.has(i)){
      const panel=evalPanels.get(i);panel.observer?.disconnect();panel.root.remove();evalPanels.delete(i);
     }
+    if(response.arrows_visible===false)continue;
     for(const m of hint[1].marks||[]){
      const point=b.points[m.square];if(!point)continue;
      const circle=document.createElementNS(ns,'circle'),r=b.rect;

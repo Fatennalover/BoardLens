@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog
 from .capture import BoardRegion, capture, pixmap_bgr, screen_key
 from .core import PositionTracker, ordered_symbols
 from .recognition import Recognizer, position_from_read, visible_attacks
+from .vision import detect_boards
 from .widgets import CropDialog
 
 
@@ -40,20 +41,12 @@ class ScreenImages(QObject):
             menu.addAction('Capture a window…', self.window_image)
         menu.addAction('Capture a board region…', lambda: self.capture_display(crop=True))
         menu.addAction('Track a board region…', lambda: self.capture_display(crop=True, track=True))
-        untrack = menu.addAction('Stop tracking a region…', self.untrack)
+        menu.addAction('Stop tracking a region…', self.untrack)
         menu.addAction('Inspect a partial board image…', lambda: self.open(partial=True))
         menu.addSeparator()
-        choose = menu.addAction('Choose a detected board…', self.choose)
-        freeze = menu.addAction('Freeze frame', self.freeze)
-        resume = menu.addAction('Resume live screen', self.resume)
-
-        def update():
-            window = self.window
-            choose.setEnabled(window.source.currentIndex() == 2 and len(self.images) > 1)
-            untrack.setEnabled(bool(window.multi.manual_regions))
-            freeze.setEnabled(window.source.currentIndex() == 1 and window._screen_confirmed and window._turn_known)
-            resume.setEnabled(window.source.currentIndex() == 2 and self.frozen is not None)
-        menu.aboutToShow.connect(update)
+        menu.addAction('Choose a detected board…', self.choose)
+        menu.addAction('Freeze frame', self.freeze)
+        menu.addAction('Resume live screen', self.resume)
         return menu
 
     def open(self, partial=False):
@@ -71,6 +64,9 @@ class ScreenImages(QObject):
     def capture_display(self, crop=False, track=False):
         window = self.window
         if hasattr(window, 'permissions') and not window.permissions.ensure_capture():
+            return
+        if track and window.target_lock.active:
+            window.status('Release Lock target before adding a tracked region.')
             return
         screens = QGuiApplication.screens()
         if not screens:
@@ -118,6 +114,7 @@ class ScreenImages(QObject):
                     window.start_live()
                 window._force_full_scan=True
                 window.request_scan(force=True)
+                window.status('Tracking the selected region. Use Capture → Stop tracking a region to remove it.')
                 return
             if crop:
                 image = self.crop(image)
@@ -189,7 +186,8 @@ class ScreenImages(QObject):
         return image[y:y+height,x:x+width].copy()
 
     def crop_rectangle(self, image, rectangular=False):
-        dialog = CropDialog(image, parent=self.window, rectangular=rectangular)
+        detections = None if rectangular else detect_boards(image)
+        dialog = CropDialog(image, detections=detections, parent=self.window, rectangular=rectangular)
         if not dialog.exec():
             return None
         return dialog.canvas.selection
@@ -198,10 +196,12 @@ class ScreenImages(QObject):
         regions = self.window.multi.manual_regions
         labels = [f'Region {i} · {r.size}px at {r.x}, {r.y}' for i,r in enumerate(regions,1)]
         if not labels:
+            self.window.status('No manually tracked regions. Use Capture → Track a board region to add one.')
             return
-        label,ok = QInputDialog.getItem(self.window,'Stop tracking a region','Region',labels,0,False)
+        label, ok = QInputDialog.getItem(self.window, 'Stop tracking a region', 'Region', labels, 0, False)
         if ok:
             self.window.multi.remove_region(regions[labels.index(label)])
+            self.window.status(f'Stopped tracking {label}. Automatic board detection remains active.')
 
     def inspect(self, image):
         image = self.crop(image, rectangular=True)
@@ -254,11 +254,35 @@ class ScreenImages(QObject):
             else:
                 self.window.status('No complete supported chessboard found.')
         else:
-            self.frozen = None
+            previous = self.images, self.current
             self.images, self.current = [(read, None) for read in found], None
-            self.choose()
+            if self.choose_image():
+                self.frozen = None
+            else:
+                self.images, self.current = previous
+                self.window.status('Board selection cancelled.')
 
     def choose(self):
+        window = self.window
+        if window.source.currentIndex() == 1:
+            boards = {'Board 1 · current': None} if window._screen_confirmed else {}
+            boards.update({f'Board {index} · {state.name}': state
+                           for index, state in enumerate(window.multi.states, 2)
+                           if state.confirmed and state.tracker})
+            if not boards:
+                window.status('Scan a visible board first, then choose it from Capture.')
+                return
+            label, ok = QInputDialog.getItem(window, 'Choose a detected board', 'Live board', list(boards), 0, False)
+            if ok:
+                window.focus_detected_board(boards[label])
+        elif not self.images or self.frozen is not None:
+            window.status('Open an image containing multiple boards, or switch to Live screen.')
+        elif len(self.images) == 1:
+            window.status('Only one board was detected in this image.')
+        else:
+            self.choose_image()
+
+    def choose_image(self):
         window = self.window
         index = 0
         if len(self.images) > 1:
@@ -266,10 +290,10 @@ class ScreenImages(QObject):
                       for i, (read, _) in enumerate(self.images, 1)]
             label, ok = QInputDialog.getItem(window, 'Choose a detected board', 'Board', labels, self.current or 0, False)
             if not ok:
-                return
+                return False
             index = labels.index(label)
         if self.current == index:
-            return
+            return True
         if self.current is not None and window.source.currentIndex()==2:
             read, _ = self.images[self.current]
             self.images[self.current] = (read, window.tracker.board.copy())
@@ -280,19 +304,20 @@ class ScreenImages(QObject):
                 turn, ok = QInputDialog.getItem(window, 'Confirm the turn', 'Side to move', ['White','Black'],
                                                 int(not board.turn), False)
                 if not ok:
-                    return
+                    return False
                 try:
                     board, _ = position_from_read(read, turn=='White')
                 except ValueError as error:
                     window.status(str(error))
-                    return
+                    return False
         self.current = index
         self.install(read.image, board, read.white_bottom)
+        return True
 
     def freeze(self):
         window = self.window
         read = window._last_read
-        if not window._screen_confirmed or not window._turn_known or read is None:
+        if window.source.currentIndex() != 1 or not window._screen_confirmed or not window._turn_known or read is None:
             window.status('Confirm a board and turn before freezing the frame.')
             return
         board = window.tracker.board.copy()
@@ -318,9 +343,10 @@ class ScreenImages(QObject):
         window.suggest()
 
     def resume(self):
-        if self.frozen is None:
-            return
         window = self.window
+        if self.frozen is None or window.source.currentIndex() != 2:
+            window.status('Freeze a live board first to resume it from Capture.')
+            return
         region, read, board, bottom = self.frozen
         self.frozen = None
         window.source.setCurrentIndex(1)

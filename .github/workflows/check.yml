@@ -47,3 +47,11 @@ jobs:
         run: dotnet run --project mobile/android/tiny-runtime/Host/Host.csproj -c Release
       - name: Build complete on-phone APK
         run: dotnet build mobile/android/tiny-runtime/BoardLens.Android.csproj -c Release -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME"
+      - name: Save the complete APK for release signing
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: BoardLens-Android-unsigned
+          path: mobile/android/tiny-runtime/bin/Release/net10.0-android/android-arm64/app.boardlens.companion.apk
+          if-no-files-found: error
+          retention-days: 7

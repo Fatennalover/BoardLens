@@ -111,8 +111,10 @@
    const scope=e.closest('.round__app,.board-layout-main,.board-layout-component')||e.parentElement;
    const resultNode=scope?.querySelector('.game-over-component,.game-over-header-title,.game-over-modal-title,.result-wrap .status');
    const resultText=resultNode&&resultNode.getClientRects().length?resultNode.textContent.trim().slice(0,180):null;
-   const finished=exact&&g?.isAtEndOfLine?.()&&g.isGameOver?.();
-   const game_result=resultText||(finished?'Game over':null);
+   const ended=exact?g?.isGameOver?.():undefined;
+   const finished=ended===true&&g.isAtEndOfLine?.();
+   const activeBot=practice?.kind==='computer-bot'&&ended===false;
+   const game_result=activeBot?null:resultText||(finished?'Game over':null);
    const id=boardId(e,practice?.game||practice?.api||g||location.pathname);
    const sans=exact?g?.getHistorySANs?.():null;
    const moves=Array.isArray(sans)&&sans.length<=600?sans:undefined;

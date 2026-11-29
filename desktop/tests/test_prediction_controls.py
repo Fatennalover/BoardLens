@@ -148,8 +148,15 @@ def test_lookahead_is_available_from_board_toolbar(qt):
         window.close()
 
 
-def test_six_ply_line_text_and_numbered_preview_arrows(qt, monkeypatch):
+@pytest.mark.parametrize("white_bottom,expected", [
+    (True, ["1", None, "2", None, "3", None]),
+    (False, [None, "1", None, "2", None, "3"]),
+])
+def test_six_ply_line_text_and_numbered_preview_arrows(qt, monkeypatch, white_bottom, expected):
+    from PySide6.QtWidgets import QDialog
+
     window = MainWindow()
+    dialog = next(child for child in window.findChildren(QDialog) if child.windowTitle() == "Look ahead")
     try:
         board = chess.Board()
         moves = [chess.Move.from_uci(uci) for uci in
@@ -164,9 +171,21 @@ def test_six_ply_line_text_and_numbered_preview_arrows(qt, monkeypatch):
         window.stick_to_move.setChecked(False)
         window.predict_continuations.setChecked(True)
         window.prediction_plies.setValue(6)
+        window._white_bottom = white_bottom
         window.repaint_board_visuals()
         assert "6 plies" in window.predicted_line.text()
         assert window.predicted_line.text().endswith("cxd4")
         assert [(arrow["move"], arrow["label"], arrow["dashed"]) for arrow in window.board_view.arrows] == [(move, str(i), True) for i, move in enumerate(moves, 1)]
+        window.lookahead_button.click()
+        window.lookahead_my_numbers.click()
+        assert [arrow["label"] for arrow in window.board_view.arrows] == expected
+        assert [arrow["move"] for arrow in window.board_view.arrows] == moves
+        assert "6 plies" in window.predicted_line.text()
+        window.save(quiet=True)
+        window.lookahead_my_numbers.click()
+        assert [arrow["label"] for arrow in window.board_view.arrows] == list("123456")
+        window.restore()
+        assert window.lookahead_my_numbers.isChecked()
     finally:
+        dialog.accept()
         window.close()

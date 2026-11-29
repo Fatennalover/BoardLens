@@ -518,7 +518,7 @@ final class FloatingControls {
   private void showQuick() {
     LinearLayout page = page(null);
     button(page, "Arrow engines", () -> showArrowEngines(this::showQuick));
-    toggle(page, host == null ? "Screen arrows" : "Browser arrows", "arrows", true);
+    toggle(page, "Screen arrows", PhoneSettings.SCREEN_ARROWS, true);
     toggle(page, "Evaluation bar", "screen_evaluation", true);
     toggle(page, "Only my color", "onlyMine", false);
   }
@@ -565,8 +565,10 @@ final class FloatingControls {
           List.of("Auto", "Top", "Bottom", "Left", "Right", "Custom"), this::showBoardOptions);
     }
     toggle(page, "Predict replies", "predict", true, this::showBoardOptions);
-    if (settings.predict())
+    if (settings.predict()) {
       number(page, "Lookahead (plies)", "prediction_plies", settings.predictionPlies(), 1, PhoneSettings.MAX_LOOKAHEAD_PLIES, 1);
+      if (host == null) toggle(page, "Number only my moves", "lookahead_my_numbers", false);
+    }
     toggle(page, "Show moves while thinking", "early", true);
     if (host == null) {
       toggle(page, "Steady arrows", "steady", true);

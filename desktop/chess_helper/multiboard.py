@@ -396,7 +396,8 @@ class MultiBoards(QObject):
             if current and w.rank_best.isChecked() and state.limits.get(
                     'predict_continuations', w.predict_continuations.isChecked()):
                 count = state.limits.get('prediction_plies', w.prediction_plies.value())
-                continuation = w.add_lookahead_arrows(arrows, board, lead.get('pv_moves', []), count)
+                continuation = w.add_lookahead_arrows(
+                    arrows, board, lead.get('pv_moves', []), count, white_bottom=bottom)
             if other and w.show_reply.isChecked() and w.rank_best.isChecked() and lead.get('reply_move') and len(continuation) < 2:
                 arrows.append({'move':chess.Move.from_uci(lead['reply_move']),'color':'#53e2e4','reply':True,'dashed':w.dashed_reply.isChecked()})
         else:
@@ -479,10 +480,11 @@ class MultiBoards(QObject):
             if state.confirmed:self.search(state)
         self.render(state)
 
-    def settings_changed(self, release_move=True):
+    def settings_changed(self, release_move=True, keep_result=False):
         for state in self.states:
             state.cancel()
-            state.result = None
+            if not keep_result:
+                state.result = None
             state.hint_filter.reset()
             if release_move:
                 state.pinned = None

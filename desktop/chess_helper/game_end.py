@@ -40,9 +40,9 @@ def read_text(image):
 
 
 class ResultWatcher(QObject):
-    found=Signal(str,str)
+    found=Signal(object,str)
     def __init__(self,parent=None):super().__init__(parent);self.busy=False;self.next=0.;self.closed=False;self.error=''
-    def offer(self,image,region,fen):
+    def offer(self,image,region,context):
         if self.closed or self.busy or time.monotonic()<self.next:return
         self.next=time.monotonic()+1.;self.busy=True
         margin=region.size//3;x=max(0,region.x-margin);y=max(0,region.y-margin)
@@ -52,7 +52,7 @@ class ResultWatcher(QObject):
             try:
                 for text in read_text(crop):
                     result=reason(text)
-                    if result and not self.closed:self.found.emit(fen,result);break
+                    if result and not self.closed:self.found.emit(context,result);break
             except Exception as exc:self.error=str(exc)
             finally:self.busy=False
         threading.Thread(target=work,daemon=True,name='BoardLens-result-banner').start()

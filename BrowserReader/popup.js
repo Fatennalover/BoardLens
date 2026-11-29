@@ -4,16 +4,14 @@ const status = document.querySelector('#status');
 const connection = document.querySelector('#connection');
 const coach = document.querySelector('#coach');
 const moves = document.querySelector('#moves');
-const arrows = document.querySelector('#arrows');
 
 function showPreferences(values) {
     coach.checked = values.coachEnabled;
     moves.value = String(values.coachMoves);
     moves.disabled = !coach.checked;
-    arrows.checked = values.showArrows;
 }
 
-chrome.storage.local.get({key: '', coachEnabled: false, coachMoves: 3, showArrows: true}).then(values => {
+chrome.storage.local.get({key: '', coachEnabled: false, coachMoves: 3}).then(values => {
     keyField.value = values.key;
     connection.open = !values.key;
     showPreferences(values);
@@ -29,7 +27,6 @@ coach.onchange = () => {
     chrome.storage.local.set({coachEnabled: coach.checked});
 };
 moves.onchange = () => chrome.storage.local.set({coachMoves: Number(moves.value)});
-arrows.onchange = () => chrome.storage.local.set({showArrows: arrows.checked});
 
 async function refresh(type = 'status') {
     try {

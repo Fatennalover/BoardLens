@@ -100,6 +100,37 @@ def test_result_at_start_position_survives_board_loss_until_manual_reset(qt):
     finally:w.close()
 
 
+def test_banner_scans_only_the_confirmed_board_in_the_current_capture(qt, monkeypatch):
+    from chess_helper.capture import BoardRegion
+    from chess_helper.direct_boards import exact_read
+    from chess_helper.vision import Detection
+
+    w = MainWindow()
+    try:
+        board = chess.Board()
+        w._last_read = exact_read(board.fen(), True, None)
+        w._screen_confirmed = w._monitoring = True
+        w.region = BoardRegion("display", 1024, 768, 20, 40, 256)
+        first = exact_read(board.fen(), True, None)
+        other = exact_read(board.fen(), True, None)
+        first.detection = Detection(20, 40, 256, 1.)
+        other.detection = Detection(400, 40, 256, 1.)
+        frame = ("display", "Fixture", np.zeros((256, 256, 3), np.uint8), (20, 40, 256, 1024, 768))
+        observed = []
+        monkeypatch.setattr(w.result_watcher, "offer", lambda _, crop, context: observed.append((crop, context)))
+        w.observe_result_frame(w._live_token - 1, frame, [first])
+        w.observe_result_frame(w._live_token, frame, [other])
+        assert not observed
+        w.observe_result_frame(w._live_token, frame, [first])
+        crop, context = observed.pop()
+        assert (crop.x, crop.y, crop.size) == (0, 0, 256)
+        w._live_token += 1
+        w.accept_result_observation(context, "Game Aborted")
+        assert not w.game_ended
+    finally:
+        w.close()
+
+
 @pytest.mark.parametrize('bottom',[True,False])
 def test_first_read_after_an_opening_move_keeps_the_actual_turn(bottom):
     board=chess.Board()

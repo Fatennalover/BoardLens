@@ -5,6 +5,8 @@ import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
+import android.widget.Switch;
+import java.util.ArrayList;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -40,6 +42,16 @@ public final class FloatingControlsTest {
       LinearLayout menu = (LinearLayout) browser.getChildAt(1);
       ((ImageButton) menu.getChildAt(0)).performClick();
       assertTrue(controls.expanded());
+
+      ArrayList<View> matches = new ArrayList<>();
+      menu.findViewsWithText(matches, "Screen arrows", View.FIND_VIEWS_WITH_TEXT);
+      assertEquals(1, matches.size());
+      Switch screenArrows = (Switch) matches.get(0);
+      assertTrue(screenArrows.isChecked());
+      screenArrows.setChecked(false);
+      assertFalse(new PhoneSettings(context).arrows());
+      screenArrows.setChecked(true);
+      assertTrue(new PhoneSettings(context).arrows());
 
       controls.collapse();
       assertEquals(2, browser.getChildCount());

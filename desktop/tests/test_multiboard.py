@@ -189,5 +189,61 @@ def test_secondary_flipped_board_publishes_every_numbered_ply(qt, monkeypatch):
         assert [(a["lookahead_ply"], a["move"]) for a in hints["arrows"]] == [
             (i, move.uci()) for i, move in enumerate(moves, 1)]
         assert len({a["color"] for a in hints["arrows"]}) == 4
+        w.lookahead_my_numbers.click()
+        hints = w.browser_reader.hints["browser:fixture:1"]
+        assert [(a["move"], a["lookahead_label"], a["dashed"]) for a in hints["arrows"]] == [
+            (move.uci(), label, True) for move, label in zip(moves, ("1", None, "2", None))]
     finally:
+        w.close()
+
+
+def test_shortening_lookahead_keeps_live_arrows_during_recalculation(qt, monkeypatch):
+    from threading import Event
+    from chess_helper.direct_boards import BrowserReader
+    from chess_helper.engine import EngineJob
+    from test_app_engine import wait
+
+    w = prepare(qt, monkeypatch)
+    started, finish = Event(), Event()
+    try:
+        w.browser_reader = BrowserReader(port=0)
+        w.overlay_enabled.setChecked(True)
+        w.stick_to_move.setChecked(False)
+        w.lookahead_count.setValue(6)
+        w.lookahead_my_numbers.setChecked(True)
+        board = chess.Board()
+        frames = w.browser_reader.accept({"source": "fixture", "visible": True, "focused": True,
+            "boards": [{"index": i, "fen": board.fen(), "white_bottom": True} for i in range(2)]})
+        w.live_finished(w._live_token, frames, "")
+        secondary, = w.multi.states
+        moves = [chess.Move.from_uci(uci) for uci in ("e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6")]
+        completed = summarize(board, [{"pv": moves}], "Fixture", allow_unscored=True)
+        w.engine_finished(w.generation, completed, "")
+        w.multi.finished(secondary, secondary.generation, completed, "", False)
+
+        def browser_arrows():
+            w.publish_reader_hints()
+            return [hints["arrows"] for hints in w.browser_reader.hints.values()]
+
+        assert [len(arrows) for arrows in browser_arrows()] == [6, 6]
+
+        def refresh(*_):
+            started.set()
+            assert finish.wait(5)
+            return summarize(board, [{"pv": moves[:2]}], "Fixture", allow_unscored=True)
+
+        monkeypatch.setattr(EngineJob, "run", refresh)
+        monkeypatch.setattr(w, "analysis_command", lambda: "fixture")
+        monkeypatch.setattr(w.evaluations, "request", lambda board: None)
+        w.lookahead_count.setValue(2)
+        MainWindow.suggest(w, from_poll=True)
+        assert started.wait(1)
+        assert w.job is not None
+        assert [[(arrow["move"], arrow["lookahead_label"]) for arrow in arrows] for arrows in browser_arrows()
+                ] == [[("e2e4", "1"), ("e7e5", None)]] * 2
+        finish.set()
+        wait(qt, lambda: w.job is None)
+        assert [len(arrows) for arrows in browser_arrows()] == [2, 2]
+    finally:
+        finish.set()
         w.close()

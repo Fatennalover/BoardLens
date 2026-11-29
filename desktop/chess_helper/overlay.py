@@ -143,7 +143,7 @@ def paint_arrows(painter, rect, white_bottom, arrows, overlap_color=DEFAULT_OVER
         if not ply:
             shapes.append((shape, bounds, segments))
 
-        label = str(ply) if ply else arrow.get("label")
+        label = arrow.get("label", str(ply) if ply else None)
         if label:
             labels.append((label, shaft, color))
 

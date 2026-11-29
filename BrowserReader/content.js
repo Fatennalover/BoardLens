@@ -215,9 +215,9 @@
    if(!from||!to)continue;
    const start=[r.x+from[0]*r.width,r.y+from[1]*r.height];
    const target=[r.x+to[0]*r.width,r.y+to[1]*r.height];
-   const numbered=Number.isInteger(arrow.lookahead_ply);
-   const route=numbered?predictionRoute(start,target,board,arrow.move,cell,routes):[start,target];
-   if(numbered)routes.push(route);
+   const prediction=Number.isInteger(arrow.lookahead_ply);
+   const route=prediction?predictionRoute(start,target,board,arrow.move,cell,routes):[start,target];
+   if(prediction)routes.push(route);
    const end=route.at(-1),tail=route.at(-2);
    const angle=Math.atan2(end[1]-tail[1],end[0]-tail[0]);
    const id=`boardlens-arrow-${board.index}-${base.length}`;
@@ -226,7 +226,7 @@
    if(arrow.dashed)line.setAttribute('stroke-dasharray',width*1.6+' '+width);
    const tip=svg('path',{d:`M ${end.join(' ')} L ${end[0]-head*Math.cos(angle-.5)} ${end[1]-head*Math.sin(angle-.5)} L ${end[0]-head*Math.cos(angle+.5)} ${end[1]-head*Math.sin(angle+.5)} Z`,fill:'currentColor'});
    shape.append(line,tip);definitions.append(shape);
-   const identity=numbered?{'data-lookahead-ply':arrow.lookahead_ply,'data-move':arrow.move}:{};
+   const identity=prediction?{'data-lookahead-ply':arrow.lookahead_ply,'data-move':arrow.move}:{};
    base.push(svg('use',{href:'#'+id,color:arrow.color,opacity:'.85',...identity}));
    const shared=arrow.lookahead_ply?[]:shafts.filter(other=>sharesShaft(start,end,other,r.width/8));
    if(shared.length){
@@ -236,8 +236,9 @@
     definitions.append(mask);
     overlaps.push(svg('use',{href:'#'+id,color:overlapColor,mask:`url(#${maskId})`}));
    }
-   if(numbered){
-    const number=String(arrow.lookahead_ply),size=Math.max(14,cell*.21);
+   const labelNumber=arrow.lookahead_label===undefined?arrow.lookahead_ply:arrow.lookahead_label;
+   if(prediction&&labelNumber!=null){
+    const number=String(labelNumber),size=Math.max(14,cell*.21);
     const badgeWidth=size*(number.length*.65+.9),badgeHeight=size*1.35;
     const candidates=[.56,.40,.70,.27,.82,.15,.48,.62,.34,.76].map(f=>labelPoint(route,f));
     const [x,y]=candidates.find(([px,py])=>
@@ -311,16 +312,15 @@
     if(response.arrows_visible!==false)layers.push({board:b,hints:{arrows,marks,overlap_color}});
    }
    if(!host.isConnected)document.documentElement.append(host);
-   const showArrows=boardLensCoach.showArrows;
-   const signature=JSON.stringify([showArrows,layers.map(({board,hints})=>[
+   const signature=JSON.stringify(layers.map(({board,hints})=>[
     board.index,board.board_id,board.rect,board.points,hints
-   ])]);
+   ]));
    if(signature!==drawn){
     const fragments=[];
     for(const {board,hints} of layers){
      const {highlights,gains}=markLayers(board,hints.marks||[]);
      fragments.push(...highlights);
-     if(showArrows)fragments.push(...arrowLayers(board,hints));
+     fragments.push(...arrowLayers(board,hints));
      fragments.push(...gains);
     }
     layer.replaceChildren(...fragments);

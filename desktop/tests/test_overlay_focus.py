@@ -58,6 +58,32 @@ def test_quick_arrows_toggle_does_not_stop_monitoring_or_search(qt):
     window.close()
 
 
+def test_screen_arrows_switch_controls_browser_hints(qt):
+    from chess_helper.direct_boards import BrowserReader, exact_read
+    from chess_helper.engine import summarize
+
+    window = MainWindow()
+    window.browser_reader = BrowserReader(port=0)
+    try:
+        board = window.tracker.board
+        window._last_read = exact_read(board.fen(), True, "browser:test:0")
+        window._monitoring = window._screen_confirmed = window._turn_known = True
+        window.result = summarize(board, [{"pv": [chess.Move.from_uci("e2e4")]}],
+                                  "Fixture", allow_unscored=True)
+        window.browser_eval_enabled.setChecked(True)
+        window.overlay_enabled.setChecked(True)
+        for enabled in (False, True):
+            window.quick_arrows.click()
+            window.publish_reader_hints()
+            reader = window.browser_reader
+            assert reader.arrows_visible is enabled
+            hint = reader.hints["browser:test:0"]
+            assert [arrow["move"] for arrow in hint["arrows"]] == (["e2e4"] if enabled else [])
+            assert hint["evaluation"] is not None
+    finally:
+        window.close()
+
+
 def test_native_image_provider_allocation_padding_is_ignored(monkeypatch):
     from chess_helper.mac_capture import _bgr
     row1=bytes([1,2,3,255,4,5,6,255,0,0,0,0])
@@ -201,6 +227,17 @@ def test_flipped_lookahead_numbers_follow_knight_bend_and_separate_capture(qt, p
     assert 250 < queen_number.x() < 350 and abs(queen_number.y() - 350) >= 20
     last_tip = image.pixelColor(346, round(queen_number.y()))
     assert last_tip.red() > last_tip.blue() and last_tip.alpha() > 180
+    for arrow, label in zip(arrows, ("1", None, "2", None)):
+        arrow["label"] = label
+    image.fill(Qt.GlobalColor.transparent)
+    numbers.clear()
+    painter = RecordingPainter(image)
+    try:
+        paint_arrows(painter, QRectF(0, 0, 800, 800), False, arrows)
+    finally:
+        painter.end()
+    assert list(numbers) == ["1", "2"]
+    assert image.pixelColor(346, round(queen_number.y())) == last_tip
 
 
 def test_overlap_picker_applies_and_saves_the_color(qt, monkeypatch):

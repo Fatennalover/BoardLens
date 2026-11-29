@@ -90,7 +90,7 @@ class MainWindow(QMainWindow):
         self._turn_known = False
         self.game_ended=False;self._ended_placement=None
         from .game_end import ResultWatcher
-        self.result_watcher=ResultWatcher(self);self.result_watcher.found.connect(self.visible_game_end)
+        self.result_watcher=ResultWatcher(self);self.result_watcher.found.connect(self.accept_result_observation)
         self._recognizer = Recognizer()
         self.overlay = BoardOverlay()
         from .eval_overlay import EvaluationOverlay
@@ -375,11 +375,11 @@ class MainWindow(QMainWindow):
             self.move(max(g.x(),min(self.x(),g.right()-self.width())),max(g.y(),min(self.y(),g.bottom()-self.height())))
             self.multi.layout_cards()
 
-    def engine_settings_changed(self, *_, release_move=True):
+    def engine_settings_changed(self, *_, release_move=True, keep_result=False):
         if self._applying_preset:return
         self.mark_custom_preset()
-        self.invalidate(release_move=release_move)
-        self.multi.settings_changed(release_move=release_move)
+        self.invalidate(release_move=release_move, keep_result=keep_result)
+        self.multi.settings_changed(release_move=release_move, keep_result=keep_result)
         self.update_engine_summary()
         if hasattr(self, "move_advantage"):
             self.move_advantage.refresh()
@@ -494,7 +494,9 @@ class MainWindow(QMainWindow):
             # All panels stay excluded throughout visibility changes.
             excluded={wid for panel in self.multi.overlays() if (wid:=panel.capture_window_id())}
             from .mac_capture import capture_frames
-            self.live_worker.submit(token,lambda cancelled:capture_frames(specs,excluded,cancelled),tuple(self.multi.regions()),self.screen_settings.quality())
+            manual = () if self.target_lock.active else tuple(self.multi.manual_regions)
+            self.live_worker.submit(token, lambda cancelled: capture_frames(specs, excluded, cancelled),
+                                    tuple(self.multi.regions()), self.screen_settings.quality(), manual)
             return
         self.capture_scan(force,token,full_scan)
 
@@ -532,7 +534,9 @@ class MainWindow(QMainWindow):
             if not frames:
                 raise ValueError("The selected monitor is unavailable.")
             self._scan_busy = True
-            self.live_worker.submit(self._live_token, frames, tuple(self.multi.regions()),self.screen_settings.quality())
+            manual = () if self.target_lock.active else tuple(self.multi.manual_regions)
+            self.live_worker.submit(self._live_token, frames, tuple(self.multi.regions()),
+                                    self.screen_settings.quality(), manual)
         except Exception as exc:
             self.live_finished(token, None, str(exc))
         finally:
@@ -684,8 +688,8 @@ class MainWindow(QMainWindow):
                 self._turn_known = True
             self._position_locked = True
             placement = self.tracker.board.board_fen()
-            if (self.game_ended and placement != self._ended_placement
-                    and (placement == chess.STARTING_BOARD_FEN or not self._candidate_continuing)):
+            # A confirmed move supersedes a result banner tied to an earlier position.
+            if self.game_ended and placement != self._ended_placement:
                 self.game_ended=False
             if (getattr(read,'exact_fen',None) and not getattr(read,'game_result',None) and
                     (not same_game or (getattr(previous_read,'game_result',None)
@@ -717,19 +721,33 @@ class MainWindow(QMainWindow):
             self.move_advantage.refresh()
             self.status(f"Waiting for a complete position… {exc}")
 
-    def observe_result_frame(self,frame):
-        if self.closing or self.game_ended or not self.region:return
+    def observe_result_frame(self, token, frame, reads):
+        region, confirmed = self.region, self._last_read
+        if (self.closing or self.game_ended or not self._screen_confirmed
+                or region is None or confirmed is None or token != self._live_token):
+            return
         key,name,image=frame[:3]
-        if self.region.screen_name!=key:return
-        region=self.region
-        if len(frame)==4:region=BoardRegion(key,image.shape[1],image.shape[0],0,0,image.shape[1])
-        self.result_watcher.offer(image,region,self.tracker.board.fen())
+        if key != region.screen_name or not any(
+                (read.detection.x, read.detection.y, read.detection.size) == (region.x, region.y, region.size)
+                and read.symbols == confirmed.symbols for read in reads):
+            return
+        crop_region = region
+        if len(frame)==4:
+            crop_region = BoardRegion(key, image.shape[1], image.shape[0], 0, 0, region.size)
+        context = (token, region, self.tracker.board.fen())
+        self.result_watcher.offer(image, crop_region, context)
+
+    def accept_result_observation(self, context, message):
+        token, region, fen = context
+        if (token == self._live_token and region == self.region
+                and self._screen_confirmed and not self._reviewing):
+            self.visible_game_end(fen, message)
 
     def visible_game_end(self,fen,message):
         if self.closing or not self._monitoring or fen!=self.tracker.board.fen():return
         self.game_ended=True;self._ended_placement=self.tracker.board.board_fen()
         self.move_advantage.refresh()
-        self.invalidate(preserve_eval=True);self.overlay.hide();self.screen_eval.hide()
+        self.invalidate(preserve_eval=True, release_move=True);self.overlay.hide();self.screen_eval.hide()
         self.simple_label.setText('Game ended · '+message)
         self.predicted_line.hide()
         self.set_analysis_html('<h2>Game ended</h2><p>'+html.escape(message)+'</p><p>Still watching for a new game. Scan now resumes analysis of this board.</p>',fen)
@@ -830,6 +848,9 @@ class MainWindow(QMainWindow):
         self.steady_arrows.setToolTip("Keep calculating while filtering out brief changes in the suggested move.")
         self.quick_arrows = self._button("Arrows", lambda enabled: self.overlay_enabled.setChecked(enabled), options, True)
         self.quick_arrows.setChecked(True)
+        self.capture_actions = QPushButton("Capture")
+        self.capture_actions.setMenu(self.screen_images.menu(self.capture_actions))
+        options.addWidget(self.capture_actions)
         layout.addWidget(self.analysis_options_bar)
         self.player_label = QLabel("Your color: White · bottom of board")
         self.player_label.setStyleSheet("color:#c6bed9;")
@@ -1112,6 +1133,7 @@ class MainWindow(QMainWindow):
         display = QWidget()
         display_layout = QVBoxLayout(display)
         self.overlay_enabled = QCheckBox("Screen arrows")
+        self.overlay_enabled.setToolTip("Show arrows on the scanned board and in connected browser tabs.")
         self.arrow_labels = QCheckBox("Rank labels")
         self.show_white = QCheckBox("White moves")
         self.show_black = QCheckBox("Black moves")
@@ -1264,8 +1286,14 @@ class MainWindow(QMainWindow):
         lookahead.addRow("Predicted line length", self.lookahead_count)
         color = QColor(self.settings.get("lookahead_arrow_color", "#c7a5ff"))
         self.lookahead_color = ArrowColorButton(color.name() if color.isValid() else "#c7a5ff", "Look Ahead arrow color")
-        self.lookahead_color.color_changed.connect(self.change_lookahead_color)
+        self.lookahead_color.color_changed.connect(self.change_lookahead_style)
         lookahead.addRow("Arrow color", self.lookahead_color)
+
+        self.lookahead_my_numbers = QCheckBox("Number only my moves")
+        self.lookahead_my_numbers.setToolTip(
+            "Number the moves for the color at the bottom. Opponent replies still appear as arrows.")
+        self.lookahead_my_numbers.toggled.connect(self.change_lookahead_style)
+        lookahead.addRow(self.lookahead_my_numbers)
 
         self.lookahead_budget = QDoubleSpinBox()
         self.lookahead_budget.setAccessibleName("Reply time")
@@ -1279,7 +1307,7 @@ class MainWindow(QMainWindow):
         lookahead.addRow("Reply time", self.lookahead_budget)
         self._button("Done", lookahead_dialog.accept, lookahead)
         self.lookahead_button = self._button("Look ahead…", lookahead_dialog.show, options)
-        self.lookahead_button.setToolTip("Set the predicted line length and the reply time budget.")
+        self.lookahead_button.setToolTip("Set the predicted line length, reply time, and arrow numbering.")
         for index in range(options.count()):
             options.setStretch(index, 1)
         self.predicted_line = QLabel()
@@ -1309,9 +1337,6 @@ class MainWindow(QMainWindow):
         self.compact_advantage = self._button("Advantage", self.show_move_advantage, history)
         self.review_button = self._button("Review game", lambda: self.open_game_review(), history)
         self.position_button = self._button("Position…", lambda: self.position_dialog.exec(), history)
-        self.capture_actions = QPushButton("Capture")
-        self.capture_actions.setMenu(self.screen_images.menu(self.capture_actions))
-        history.addWidget(self.capture_actions)
         mid.addLayout(history)
         self.eval_label = QLabel("Evaluation —")
         self.eval_label.setWordWrap(True)
@@ -1356,6 +1381,8 @@ class MainWindow(QMainWindow):
         self.lines.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.analysis_tabs = QTabWidget()
         self.analysis_tabs.setObjectName("boardAnalysisTabs")
+        self.analysis_tabs.setUsesScrollButtons(False)
+        self.analysis_tabs.setElideMode(Qt.TextElideMode.ElideRight)
         self.analysis_tabs.addTab(self.lines, "Analysis")
         moves_page = QWidget()
         moves_layout = QVBoxLayout(moves_page)
@@ -1713,7 +1740,10 @@ class MainWindow(QMainWindow):
                                                   perspective='White' if read.white_bottom else 'Black')
                     hints[read.source_id]={'coach':coach,'board_id':getattr(read,'game_identity',None),
                         'fen':getattr(read,'visible_fen',None) or getattr(read,'exact_fen',None) or tracker.board.fen(),
-                        'arrows':[{'move':a['move'].uci(),'color':a['color'],'engine':a.get('engine'),'dashed':a.get('dashed',False),'lookahead_ply':a.get('lookahead_ply')} for a in arrows] if self.overlay_enabled.isChecked() else [],
+                        'arrows':[{'move':a['move'].uci(),'color':a['color'],'engine':a.get('engine'),
+                                   'dashed':a.get('dashed',False),'lookahead_ply':a.get('lookahead_ply'),
+                                   'lookahead_label':a.get('label',a.get('lookahead_ply'))}
+                                  for a in arrows] if self.overlay_enabled.isChecked() else [],
                         'overlap_color':self.overlap_color,
                         'marks':[dict(m,square=chess.square_name(m['square'])) for m in marks] if self.overlay_enabled.isChecked() else [],
                         'evaluation':browser_evaluation}
@@ -1880,6 +1910,7 @@ class MainWindow(QMainWindow):
         except (TypeError, ValueError, OverflowError):
             self.advantage_count.setValue(0)
         self.predict_continuations.setChecked(bool(self.settings.get('predict_continuations',True)))
+        self.lookahead_my_numbers.setChecked(bool(self.settings.get('lookahead_my_numbers', False)))
         self.refresh_engine_selectors()
         self.engine_configuration_changed();self.evaluation_settings_changed();self.prediction_controls_changed()
         self.preset_combo.blockSignals(True);self.preset_combo.setCurrentIndex(max(0,self.preset_combo.findData(self.settings.get('active_preset'))));self.preset_combo.blockSignals(False)
@@ -1912,6 +1943,7 @@ class MainWindow(QMainWindow):
         values['primary_arrow_color']=self.extra_engines.primary_color
         values['overlap_arrow_color'] = self.overlap_color
         values['lookahead_arrow_color'] = self.lookahead_color.color
+        values['lookahead_my_numbers'] = self.lookahead_my_numbers.isChecked()
         values['screen_eval_geometry']=list(self.screen_eval.user_rect) if self.screen_eval.user_rect else None
         values.update(source_index=self.source.currentIndex(),orientation_index=self.orientation.currentIndex(),turn_index=self.turn.currentIndex(),always_top=self.always_top.isChecked(),browser_reader_enabled=self.browser_reader_button.isChecked(),native_reader_enabled=self.native_reader_button.isChecked(),phone_port=self.phone_port.value(),phone_auto=self.phone_auto.isChecked(),compact=self._compact,window_geometry=list(self.geometry().getRect()),monitor_key=self.monitor.currentData(),
                       engine=self.engine_path.text().strip(), mode=self.mode.currentText(),
@@ -1965,7 +1997,7 @@ class MainWindow(QMainWindow):
     def prediction_controls_changed(self,*_):
         for field in (self.prediction_plies,self.prediction_seconds):field.setEnabled(self.predict_continuations.isChecked())
         self.sync_lookahead()
-        self.engine_settings_changed(release_move=False)
+        self.engine_settings_changed(release_move=False, keep_result=True)
 
     def mode_changed(self, *_):
         time_only = engine_config.is_tiny(self) or engine_config.entry(self).kind == 'toby'
@@ -2207,20 +2239,22 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self.status(str(exc))
 
-    def invalidate(self, preserve_eval=True, release_move=False):
-        if release_move or (self._pinned_result and self._pinned_result['fen']!=self.tracker.board.fen()):
+    def invalidate(self, preserve_eval=True, release_move=False, keep_result=False):
+        fen = self.tracker.board.fen()
+        if release_move or (self._pinned_result and self._pinned_result['fen'] != fen):
             self._pinned_result=None
-        retained=(self.result or self._pinned_result) if self._pinned_result and self.stick_to_move.isChecked() else None
+        current = self.result if self.result and self.result.get("fen") == fen else None
+        locked = self._pinned_result if self.stick_to_move.isChecked() else None
         self.generation += 1
         self.hint_filter.reset()
         if self.job:
             self.job.cancel()
             self.job = None
-        self.result = None
+        self.result = current if keep_result else None
         self.last_requested_fen = None
         self._overlay_grace_until=0.
-        if retained:
-            self.render_result(dict(retained,waiting_for_analysis=True))
+        if self.result or locked:
+            self.render_result(dict(current or locked, waiting_for_analysis=True))
             return
         if hasattr(self, "board_view"):
             self.simple_label.setText("Best move — waiting for analysis")
@@ -2345,6 +2379,37 @@ class MainWindow(QMainWindow):
         selected=self.target_board.currentData();self.target_board.blockSignals(True);self.target_board.clear();self.target_board.addItem('Board 1',0)
         for index,state in enumerate(self.multi.states,2):self.target_board.addItem(f'Board {index}',state.identity)
         self.target_board.setCurrentIndex(max(0,self.target_board.findData(selected)));self.target_board.blockSignals(False);self.target_board.setVisible(self.multi.count>1 and not self.target_lock.active)
+
+    def focus_detected_board(self, state):
+        if state is not None:
+            if state.closed or not state.confirmed or not state.tracker:
+                self.status("That board is temporarily unavailable. Choose it again after it is detected.")
+                return
+            self.live_worker.cancel()
+            self._live_token += 1
+            self._scan_busy = self._scan_again = False
+            self.invalidate(release_move=True)
+            self._history.clear()
+            self._history_index = -1
+            self._reviewing = False
+            self.region = state.region
+            self.tracker = PositionTracker(state.tracker.board)
+            self._last_read = state.read
+            self._white_bottom = state.read.white_bottom
+            self._screen_confirmed = self._position_locked = True
+            self._turn_known = state.known
+            self._lost_frames = 0
+            self._stable_key = None
+            self._stable_frames = 0
+            self._force_full_scan = True
+            state.cancel(close=True)
+            self.multi.states.remove(state)
+            self.multi.layout_cards()
+            self.refresh_targets()
+            self.refresh_board()
+            self.remember_position()
+            self.request_scan(force=True)
+        self.show_all_boards(False)
 
     def target_lock_changed(self,enabled):
         if enabled:
@@ -2475,7 +2540,7 @@ class MainWindow(QMainWindow):
             path = self.analysis_command()
             if self.job and from_poll:
                 return
-            self.invalidate(preserve_eval=True)
+            self.invalidate(preserve_eval=True, keep_result=True)
             self.last_requested_fen = board.fen()
             self.job = job = EngineJob()
             job.session = self.engine_session
@@ -2587,7 +2652,7 @@ class MainWindow(QMainWindow):
         if locked and show_current:
             sections.insert(0,"<p><b>Moves locked</b> · Suggestions stay in order for this position. Evaluation and continuations still update.</p>")
         if result.get("waiting_for_analysis"):
-            sections.insert(0,"<p>Refreshing analysis · keeping the locked suggestions.</p>")
+            sections.insert(0,"<p>Refreshing analysis · keeping the current suggestions.</p>")
         elif result.get("continuation_pending"):
             sections.insert(0,"<p>Move ready · calculating possible replies</p>")
         elif result.get("provisional"):
@@ -2630,8 +2695,11 @@ class MainWindow(QMainWindow):
     def visible_rank(self,index):
         return self.rank_best.isChecked() if index==1 else self.rank_second.isChecked() if index==2 else self.rank_others.isChecked()
 
-    def change_lookahead_color(self, _color):
-        self.update_visuals()
+    def change_lookahead_style(self, *_):
+        if not self._ready:
+            return
+        self.repaint_board_visuals()
+        self.multi.repaint()
         self.publish_reader_hints()
         self.queue_autosave()
 
@@ -2681,9 +2749,10 @@ class MainWindow(QMainWindow):
         self.refresh_coach()
         self.repaint_board_visuals()
 
-    def add_lookahead_arrows(self, arrows, board, moves, count):
+    def add_lookahead_arrows(self, arrows, board, moves, count, *, white_bottom):
         position = board.copy(stack=False)
         continuation = []
+        my_numbers = self.lookahead_my_numbers.isChecked()
         hue, saturation, value, _ = QColor(self.lookahead_color.color).getHsv()
         for ply, uci in enumerate(moves[:count], 1):
             move = chess.Move.from_uci(uci)
@@ -2691,7 +2760,10 @@ class MainWindow(QMainWindow):
                 break
             color = QColor.fromHsv((max(0, hue) + (ply - 1) * 137) % 360,
                                    max(125, saturation), max(200, value)).name()
-            prediction = {"move": move, "color": color, "label": str(ply),
+            label = str(ply)
+            if my_numbers:
+                label = str((ply + 1) // 2) if position.turn == white_bottom else None
+            prediction = {"move": move, "color": color, "label": label,
                           "dashed": True, "lookahead_ply": ply}
             if ply == 1 and arrows and arrows[0]["move"] == move:
                 arrows[0] = prediction
@@ -2717,7 +2789,8 @@ class MainWindow(QMainWindow):
             if (color_allowed and self.predict_continuations.isChecked()
                     and self.rank_best.isChecked() and not self.game_ended):
                 continuation = self.add_lookahead_arrows(
-                    arrows, self.tracker.board, lead.get("pv_moves", []), self.prediction_plies.value())
+                    arrows, self.tracker.board, lead.get("pv_moves", []), self.prediction_plies.value(),
+                    white_bottom=self.white_bottom)
                 line_status = prediction_status(lead)
                 if not line_status and move_result.get("continuation_pending"):
                     line_status = "Calculating replies…"
@@ -3108,7 +3181,7 @@ class MainWindow(QMainWindow):
         self.quick_scan_button.setText("Open screenshot…" if self.source.currentIndex() == 2 else "Scan now")
         live = self.source.currentIndex() == 1
         self.quick_arrows.setText("Screen arrows" if live else "Arrows")
-        self.quick_arrows.setToolTip("Show arrows on the board you’re scanning. Suggestions are still visible in the BoardLens preview."
+        self.quick_arrows.setToolTip("Show arrows on the scanned board and in connected browser tabs."
                                      if live else "Show or hide arrows on this board.")
         self.turn.setEnabled(self.source.currentIndex()==1);self.position_turn_form.setRowVisible(self.turn,self.source.currentIndex()==1)
         self.move_button.setVisible(self.editable_position)

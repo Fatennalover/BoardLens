@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 
 /** Deliberately separate from computer companion preferences. */
 final class PhoneSettings {
+  static final String SCREEN_ARROWS = "arrows";
   private static final String[] RANK_COLORS = {"#ffc65c", "#61b9ff", "#c49bff", "#ff90b2", "#83e4bb"};
   final SharedPreferences p;
 
@@ -71,7 +72,7 @@ final class PhoneSettings {
   String style(){return getString("style","Balanced");}
 
   boolean arrows() {
-    return getBoolean("arrows", true);
+    return getBoolean(SCREEN_ARROWS, true);
   }
 
   boolean steady() {
@@ -86,6 +87,8 @@ final class PhoneSettings {
 
   static final int MAX_LOOKAHEAD_PLIES = 32;
   int predictionPlies() { return Math.max(1, Math.min(MAX_LOOKAHEAD_PLIES, getInt("prediction_plies", 3))); }
+
+  boolean numberOnlyMyMoves() { return getBoolean("lookahead_my_numbers", false); }
 
   float predictionSeconds() { return getFloat("prediction_seconds", 3f); }
 

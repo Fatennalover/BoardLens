@@ -122,6 +122,7 @@ public final class ScreenService extends Service {
     if (FloatingControls.BROWSER_ENABLED.equals(key)) return;
     if (FloatingControls.ENABLED.equals(key)) { main.post(this::syncFloatingControls); return; }
     if (ArrowEngines.isColorKey(key)) { renderOverlay(); return; }
+    if ("lookahead_my_numbers".equals(key)) { renderOverlay(); return; }
     if (ArrowEngines.PREF.equals(key)) {
       if (capture != null) {
         capture.removeCallbacks(extraSettingsTask);
@@ -129,7 +130,7 @@ public final class ScreenService extends Service {
       }
       return;
     }
-    if("arrows".equals(key)||"screen_evaluation".equals(key)||"evaluation_position".equals(key)||"evaluation_x".equals(key)||"evaluation_y".equals(key)||"evaluation_vertical".equals(key)){renderOverlay();changed();return;}
+    if(PhoneSettings.SCREEN_ARROWS.equals(key)||"screen_evaluation".equals(key)||"evaluation_position".equals(key)||"evaluation_x".equals(key)||"evaluation_y".equals(key)||"evaluation_vertical".equals(key)){renderOverlay();changed();return;}
     if("evaluation_enabled".equals(key)&&!settings.evaluationEnabled()){evaluator.cancel();evalWorker.submit(evaluator::close);evaluation="Evaluation off";evaluationBadge="Off";renderOverlay();changed();}
     if(capture!=null){capture.removeCallbacks(settingsTask);capture.postDelayed(settingsTask,80);}
   }
@@ -438,7 +439,11 @@ public final class ScreenService extends Service {
           }
         }
       }
-      overlay.show(geometry==null?BoardGeometry.rectangle(rect.left,rect.top,rect.right,rect.bottom):geometry,orientation,arrows,colors,plies,turnKnown&&settings.screenEvaluation()&&settings.evaluationEnabled()&&hasEvaluationValue,evaluationBadge,whiteShare,settings.evaluationPosition());});
+      ChessPosition board = position;
+      overlay.show(geometry==null?BoardGeometry.rectangle(rect.left,rect.top,rect.right,rect.bottom):geometry,
+          orientation, arrows, colors, plies, settings.numberOnlyMyMoves(), board != null && board.white == orientation,
+          turnKnown&&settings.screenEvaluation()&&settings.evaluationEnabled()&&hasEvaluationValue,
+          evaluationBadge, whiteShare, settings.evaluationPosition());});
   }
   private void restoreArrows(){if((settings.arrows()&&(!lastArrows.isEmpty()||extraEngines.hasArrows())&&!overlay.hasArrows())||(settings.screenEvaluation()&&settings.evaluationEnabled()&&!overlay.hasEvaluation()))renderOverlay();}
   private void requestTick(){

@@ -237,3 +237,61 @@ def test_replaces_a_puzzle_at_the_same_location_without_a_move_highlight(qt, mon
         assert window._monitoring
     finally:
         window.close()
+
+
+def test_screen_fallback_resumes_after_aborted_position_at_same_location(qt, monkeypatch):
+    from chess_helper.engine import summarize
+    from chess_helper.vision import Detection
+
+    window = MainWindow()
+    try:
+        window.source.blockSignals(True)
+        window.source.setCurrentIndex(1)
+        window.source.blockSignals(False)
+        window._monitoring = True
+        window.overlay_enabled.setChecked(True)
+        window.only_my_color.setChecked(False)
+        window.show_white.setChecked(True)
+        window.rank_best.setChecked(True)
+        requested = []
+
+        def suggest(**_):
+            board = window.tracker.board
+            fen = board.fen()
+            requested.append(fen)
+            window.last_requested_fen = fen
+            result = summarize(
+                board, [{"pv": [next(iter(board.legal_moves))]}], "Fixture", allow_unscored=True)
+            window.engine_finished(window.generation, result, "")
+
+        monkeypatch.setattr(window, "suggest", suggest)
+        screen = QGuiApplication.primaryScreen()
+        key = screen_key(screen)
+        board = chess.Board()
+
+        def accept(read):
+            read.detection = Detection(48, 24, 256, 1.)
+            for _ in range(window.screen_settings.frames.value()):
+                window.live_finished(window._live_token, (key, screen.name(), read, 1024, 768), "")
+
+        first = exact_read(board.fen(), True, None)
+        first.exact_fen = None
+        accept(first)
+        assert window._screen_confirmed and window.board_view.arrows
+        old_context = (window._live_token, window.region, board.fen())
+        window.accept_result_observation(old_context, "Game Aborted")
+        accept(first)
+        assert window.game_ended and not window.board_view.arrows
+
+        board.push_san("e4")
+        board.push_san("e5")
+        moved = exact_read(board.fen(), True, None)
+        moved.exact_fen = None
+        accept(moved)
+        window.accept_result_observation(old_context, "Game Aborted")
+        assert window._screen_confirmed and not window.game_ended
+        assert window.region == old_context[1] and window._candidate_continuing
+        assert requested == [chess.STARTING_FEN, board.fen()]
+        assert window.board_view.arrows[0]["move"] in board.legal_moves
+    finally:
+        window.close()

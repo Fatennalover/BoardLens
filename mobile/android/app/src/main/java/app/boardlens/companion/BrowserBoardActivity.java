@@ -45,7 +45,7 @@ public final class BrowserBoardActivity extends Activity {
     private final Runnable observeSettings = () -> lastKey="";
     private final SharedPreferences.OnSharedPreferenceChangeListener preferenceListener = (prefs, key) -> {
         if (FloatingControls.BROWSER_ENABLED.equals(key)) return;
-        if (ArrowEngines.isColorKey(key) || "arrows".equals(key) || "onlyMine".equals(key)
+        if (ArrowEngines.isColorKey(key) || PhoneSettings.SCREEN_ARROWS.equals(key) || "onlyMine".equals(key)
                 || "screen_evaluation".equals(key)) publish();
         else if (ArrowEngines.PREF.equals(key) && running && analysisEnabled && position != null) {
             extraEngines.request(this, position, settings.snapshot(), main, this::publish);
@@ -65,7 +65,7 @@ public final class BrowserBoardActivity extends Activity {
         try {
             script=readAsset("browser/content.js");
             script="(function(chrome){"+script+"})(window.BoardLensLocalChrome);";
-            script="window.BoardLensLocalChrome={storage:{local:{get:(k,f)=>{let v={};try{v[k]=JSON.parse(localStorage.getItem('boardlens-'+k))}catch{}f(v)},set:o=>{for(const k in o)localStorage.setItem('boardlens-'+k,JSON.stringify(o[k]))}}},runtime:{sendMessage:async m=>{window.boardLensLocalPosition=m.boards[0]||null;const hint=window.boardLensLocalHints;return {evaluation_visible:!!hint?.evaluation,'local:0':hint||{fen:'',arrows:[]}}}}};"+script+readAsset("browser/reader.js");
+            script="window.BoardLensLocalChrome={storage:{local:{get:(k,f)=>{let v={};try{v[k]=JSON.parse(localStorage.getItem('boardlens-'+k))}catch{}f(v)},set:o=>{for(const k in o)localStorage.setItem('boardlens-'+k,JSON.stringify(o[k]))}}},runtime:{sendMessage:async m=>{window.boardLensLocalPosition=m.boards[0]||null;const hint=window.boardLensLocalHints;return {evaluation_visible:!!hint?.evaluation,arrows_visible:hint?.arrows_visible===true,'local:0':hint||{fen:'',arrows:[]}}}}};"+script+readAsset("browser/reader.js");
         } catch(Exception error) {
             finish();
             return;
@@ -359,7 +359,8 @@ public final class BrowserBoardActivity extends Activity {
                 for(var move:extraEngines.arrows(settings))arrows.put(new JSONObject().put("move",move.move())
                     .put("color",String.format(Locale.ROOT,"#%06x",move.color()&0xffffff)).put("engine",move.engine()));
             }
-            JSONObject data=new JSONObject().put("fen",visibleFen).put("arrows",arrows);
+            JSONObject data=new JSONObject().put("fen",visibleFen).put("arrows",arrows)
+                    .put("arrows_visible",settings.arrows());
             if(settings.evaluationEnabled()&&settings.screenEvaluation()){
                 JSONObject score=new JSONObject().put("provider",EngineCatalog.get(settings.evaluator()).name());
                 if(evaluation!=null)score.put("white_share",evaluation.whiteShare())

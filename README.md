@@ -53,10 +53,10 @@ Open the [latest BoardLens release](https://github.com/Fatennalover/BoardLens/re
 
 | Device | Download | Start |
 | --- | --- | --- |
-| Mac (Apple Silicon) | [BoardLens 2.19.14 ZIP](https://github.com/Fatennalover/BoardLens/releases/latest/download/BoardLens-Mac-AppleSilicon.zip) | Unzip, then open **BoardLens.app**. macOS 14+. |
-| Mac (Intel) | [BoardLens 2.19.14 DMG](https://github.com/Fatennalover/BoardLens/releases/latest/download/BoardLens-Mac-Intel.dmg) | Open the disk image and drag **BoardLens** into **Applications**. macOS 14+. |
-| Windows 10/11 (64-bit) | [BoardLens 2.19.14 ZIP](https://github.com/Fatennalover/BoardLens/releases/latest/download/BoardLens-Windows-x64.zip) | Extract the entire folder, then open **BoardLens.exe**. Keep Resources beside it. |
-| Android | [BoardLens 1.9.17 APK](https://github.com/Fatennalover/BoardLens/releases/latest/download/BoardLens-Companion-Android.apk) | Open **Practice and review** or **Phone screen**. Use **Engine library** to install Stockfish and optional models. |
+| Mac (Apple Silicon) | [BoardLens 2.19.16 ZIP](https://github.com/Fatennalover/BoardLens/releases/latest/download/BoardLens-Mac-AppleSilicon.zip) | Unzip, then open **BoardLens.app**. macOS 14+. |
+| Mac (Intel) | [BoardLens 2.19.16 DMG](https://github.com/Fatennalover/BoardLens/releases/latest/download/BoardLens-Mac-Intel.dmg) | Open the disk image and drag **BoardLens** into **Applications**. macOS 14+. |
+| Windows 10/11 (64-bit) | [BoardLens 2.19.16 ZIP](https://github.com/Fatennalover/BoardLens/releases/latest/download/BoardLens-Windows-x64.zip) | Extract the entire folder, then open **BoardLens.exe**. Keep Resources beside it. |
+| Android | [BoardLens 1.9.19 APK](https://github.com/Fatennalover/BoardLens/releases/latest/download/BoardLens-Companion-Android.apk) | Open **Practice and review** or **Phone screen**. Use **Engine library** to install Stockfish and optional models. |
 | iPhone / iPad | Phone browser, or unsigned iOS source ZIP | Open the desktop companion address. Native source needs Xcode and your signing setup. |
 
 The desktop app includes a private Python runtime, recognition models and Stockfish 19. No Terminal or Python installation is required. The first launch prepares its files in your user profile; later launches reuse them. Settings and optional engines remain in the normal BoardLens app-data folder, including when upgrading from the source version. Optional engines download only when selected. The Mac apps are ad-hoc signed, not notarized; Windows is unsigned. [Desktop installation and build details →](docs/DESKTOP-APPS.md)
@@ -70,6 +70,8 @@ The source tree includes launchers for macOS, Windows and Linux.
 ## Browser Reader
 
 Open **Browser setup → Download Browser Reader ZIP** in the desktop app, or download `BoardLens-BrowserReader.zip` from the release assets. Extract it. In Chrome or Edge, open the Extensions page, enable **Developer mode**, click **Load unpacked**, and choose the extracted `BrowserReader` folder. In the extension popup, enter the pairing key from BoardLens, connect, and reload the chess tab.
+
+Use **Screen arrows** in BoardLens to show or hide arrows on the connected Chrome or Edge board. The browser evaluation bar and Coach have their own controls.
 
 With **Live screen** and **Auto suggest** on, BoardLens uses the browser board when it can read it and automatically scans the selected display when no readable board is available. Leave **Target lock** off when you want to follow boards across tabs and apps.
 

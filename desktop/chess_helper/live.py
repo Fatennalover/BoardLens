@@ -77,13 +77,13 @@ class LiveWorker:
         self.thread = threading.Thread(target=self._run, daemon=True, name="BoardLens-vision")
         self.thread.start()
 
-    def submit(self, token, frames, regions=(), quality=ReadQuality()):
+    def submit(self, token, frames, regions=(), quality=ReadQuality(), manual_regions=()):
         if self.closed:
             return
         self.cancel()
         event = threading.Event()
         self.cancelled = event
-        self.queue.put_nowait((token, frames, regions, quality, event))
+        self.queue.put_nowait((token, frames, regions, quality, manual_regions, event))
 
     def cancel(self):
         self.cancelled.set()
@@ -106,36 +106,48 @@ class LiveWorker:
             task = self.queue.get()
             if task is None:
                 return
-            token, frames, regions, quality, event = task
+            token, frames, regions, quality, manual_regions, event = task
             if recognizer.quality != quality:
                 recognizer.quality = quality
                 tracked_reads = TrackedReads(recognizer)
             try:
                 direct=self.provider() if self.provider else []
-                if direct or direct == ():
+                direct_active = bool(direct) or direct == ()
+                if direct_active and not manual_regions:
                     if not event.is_set():
                         if direct and self.supplement is not None:
                             direct = [*direct, *self.supplement()]
                         self.signals.completed.emit(token, direct, "")
                     continue
                 if callable(frames):
-                    frames=frames(event)
-                answers = []
+                    try:
+                        frames = frames(event)
+                    except (RuntimeError, ValueError):
+                        if not direct:
+                            raise
+                        frames = ()
+                answers = list(direct)
+                search_regions = manual_regions if direct_active else regions
                 for frame in frames:
                     key,name,image=frame[:3]
-                    if self.observer:self.observer(frame)
                     if event.is_set():
                         break
                     if len(frame)==4:
                         x,y,size,width,height=frame[3]
+                        if direct_active and not any(
+                            (region.screen_name, region.x, region.y, region.size,
+                             region.screen_width, region.screen_height) == (key, x, y, size, width, height)
+                            for region in search_regions
+                        ):
+                            continue
                         read = tracked_reads.read(key, Detection(x, y, size, 1.), image)
                         reads=[read] if read else []
                     else:
-                        reads=recognizer.scan_all(image,event)
+                        reads = [] if direct_active else recognizer.scan_all(image, event)
                         height,width=image.shape[:2]
                         for read in reads:
                             tracked_reads.read(key, read.detection, read.image, discovered=read)
-                        for region in regions:
+                        for region in search_regions:
                             if (region.screen_name != key or event.is_set()
                                     or (width,height) != (region.screen_width,region.screen_height)):
                                 continue
@@ -148,6 +160,8 @@ class LiveWorker:
                             read = tracked_reads.read(key, d, crop)
                             if read is not None:
                                 reads.append(read)
+                    if reads and self.observer and not event.is_set():
+                        self.observer(token, frame, reads)
                     for read in reads:
                         answers.append((key,name,read,width,height))
                 if not event.is_set():

@@ -18,6 +18,7 @@ final class ArrowOverlay extends View {
   private final Paint pen = new Paint(3);
   private List<Integer> customColors=List.of();
   private List<Integer> predictionPlies=List.of();
+  private boolean numberOnlyMyMoves, firstMoveMine;
   private final int[] colors = {0xffffd16c, 0xff51d9da, 0xffb0a4ff};
   private final FloatingEvaluation floating;
   private float evaluationTarget=.5f;
@@ -38,12 +39,15 @@ final class ArrowOverlay extends View {
     show(geometry,whiteBottom,arrows,List.of(),showEvaluation,label,share,placement);
   }
   void show(BoardGeometry geometry,boolean whiteBottom,List<String> arrows,List<Integer> arrowColors,boolean showEvaluation,String label,float share,String placement){
-    show(geometry, whiteBottom, arrows, arrowColors, List.of(), showEvaluation, label, share, placement);
+    show(geometry, whiteBottom, arrows, arrowColors, List.of(), false, true, showEvaluation, label, share, placement);
   }
   void show(BoardGeometry geometry,boolean whiteBottom,List<String> arrows,List<Integer> arrowColors,
-            List<Integer> plies,boolean showEvaluation,String label,float share,String placement){
+            List<Integer> plies,boolean numberOnlyMyMoves,boolean firstMoveMine,
+            boolean showEvaluation,String label,float share,String placement){
     customColors=List.copyOf(arrowColors);
     predictionPlies=List.copyOf(plies);
+    this.numberOnlyMyMoves=numberOnlyMyMoves;
+    this.firstMoveMine=firstMoveMine;
     evaluationVisible=showEvaluation;score=label;evaluationPosition=placement;
     evaluationTarget=Math.max(0,Math.min(1,share));
 
@@ -151,6 +155,11 @@ final class ArrowOverlay extends View {
     double[] point=projection.square(square,bottom);return new PointF((float)point[0],(float)point[1]);
   }
 
+  static int predictionLabel(int ply, boolean numberOnlyMyMoves, boolean firstMoveMine) {
+    if (!numberOnlyMyMoves || ply == 0) return ply;
+    return ((ply % 2 == 1) == firstMoveMine) ? (ply + 1) / 2 : 0;
+  }
+
   @Override
   protected void onDraw(Canvas canvas) {
     super.onDraw(canvas);
@@ -172,21 +181,21 @@ final class ArrowOverlay extends View {
       pen.setColor(i < customColors.size() ? customColors.get(i) : colors[i % colors.length]);
       pen.setStrokeWidth(cell * (narrow[i] ? .056f : .10f));
       pen.setStrokeCap(Paint.Cap.ROUND);
-      boolean numbered = i < predictionPlies.size() && predictionPlies.get(i) > 0;
-      if (numbered) {
+      int ply = i < predictionPlies.size() ? predictionPlies.get(i) : 0;
+      if (ply > 0) {
         float dash = Math.max(3, cell * .16f);
         pen.setPathEffect(new DashPathEffect(new float[]{dash, dash * .6f}, 0));
       }
       canvas.drawLine(ax, ay, tailX, tailY, pen);
       pen.setPathEffect(null);
-      if (numbered) {
-        int ply = predictionPlies.get(i);
-        float height = Math.max(15, cell * .36f), width = ply < 10 ? height : height * 1.35f;
+      int label = predictionLabel(ply, numberOnlyMyMoves, firstMoveMine);
+      if (label > 0) {
+        float height = Math.max(15, cell * .36f), width = label < 10 ? height : height * 1.35f;
         for (float t : new float[]{.56f, .40f, .72f, .25f, .83f}) {
           float x = ax + (bx - ax) * t, y = ay + (by - ay) * t;
           RectF box = new RectF(x - width / 2, y - height / 2, x + width / 2, y + height / 2);
           if (badges.values().stream().noneMatch(other -> RectF.intersects(other, box)) || t == .83f) {
-            badges.put(ply, box);
+            badges.put(label, box);
             break;
           }
         }

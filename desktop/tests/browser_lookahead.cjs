@@ -50,7 +50,7 @@ async function run(browser) {
     const fixtureUrl = 'https://www.chess.com/play/computer/offline-fixture';
     await context.route('**/*', route => route.request().url() !== fixtureUrl ? route.abort() : route.fulfill({
         contentType: 'text/html',
-        body: '<style>wc-chess-board{display:block;width:480px;height:480px}text{display:none!important;fill:transparent!important}</style><wc-chess-board></wc-chess-board>'
+        body: '<style>wc-chess-board{display:block;width:480px;height:480px}text{display:none!important;fill:transparent!important}</style><wc-chess-board></wc-chess-board><div class="game-over-header-title">Game Aborted</div>'
     }));
     await board.goto(fixtureUrl);
     await board.evaluate(({fen, moves, colors}) => {
@@ -58,20 +58,21 @@ async function run(browser) {
         document.querySelector('wc-chess-board').game = {
             getFEN: () => window.position, getOptions: () => ({flipped: true, id: 'play-computer'}),
             getVariant: () => 'chess', getMode: () => ({name: 'playing'}),
-            isAtEndOfLine: () => true, isGameOver: () => false
+            isAtEndOfLine: () => true, isGameOver: () => Boolean(window.gameEnded)
         };
         window.focusReports = [];
         window.releaseCount = 0;
         window.renderedColors = [];
         window.emptyFrames = 0;
         Object.assign(window.chrome, {
-            storage: {local: {get: (_, cb) => cb ? cb({}) : Promise.resolve({}), set() {}},
+            storage: {local: {get: (_, cb) => cb ? cb({}) : Promise.resolve({showArrows: false}), set() {}},
                       onChanged: {addListener() {}}},
             runtime: {onMessage: {addListener() {}}, async sendMessage(request) {
                 if (request.type !== 'boards') return {};
                 if (!request.visible) { window.releaseCount++; return {}; }
                 const b = request.boards[0];
                 if (!b) return {};
+                window.reportedResult = b.game_result;
                 if (window.omitHint) return {arrows_visible: window.showTestArrows};
                 window.focusReports.push([request.focused, b.practice_focused]);
                 if (window.pauseNext) {
@@ -81,10 +82,11 @@ async function run(browser) {
                     return {'browser:0': {fen: b.fen, board_id: b.board_id,
                         arrows: [{move: moves[0], color: '#ff0011', lookahead_ply: 1}]}};
                 }
-                const line = b.fen === fen ? moves : moves.slice(1);
-                return {'browser:0': {fen: b.fen, board_id: b.board_id,
+                const line = (b.fen === fen ? moves : moves.slice(1)).slice(0, window.lookaheadLimit ?? moves.length);
+                return {arrows_visible: window.desktopArrows !== false, 'browser:0': {fen: b.fen, board_id: b.board_id,
                     evaluation: {score: '+0.42'},
-                    arrows: line.map((move, i) => ({move, color: colors[i], dashed: true, lookahead_ply: i + 1}))}};
+                    arrows: line.map((move, i) => ({move, color: colors[i], dashed: true, lookahead_ply: i + 1,
+                        ...(window.mineOnly ? {lookahead_label: i % 2 === 0 ? String(i / 2 + 1) : null} : {})}))}};
             }}
         });
     }, {fen, moves, colors});
@@ -101,6 +103,16 @@ async function run(browser) {
         }).observe(svg, {childList: true});
     }, host);
     assert.deepEqual(await labels(), ['1', '2', '3', '4']);
+    await board.evaluate(() => {window.desktopArrows = false;});
+    await wait(board, () => !document.querySelector('[data-boardlens="overlay"]').shadowRoot.querySelector('use'));
+    assert.equal(await board.locator('[data-boardlens="evaluation"] strong').textContent(), '+0.42');
+    await board.evaluate(() => {window.desktopArrows = true;});
+    await wait(board, () => document.querySelector('[data-boardlens="overlay"]').shadowRoot.querySelectorAll('text').length === 4);
+    assert.equal(await board.evaluate(() => window.reportedResult), null, 'old banner must not end an active bot game');
+    await board.evaluate(() => {window.gameEnded = true;});
+    await wait(board, () => window.reportedResult === 'Game Aborted');
+    await board.evaluate(() => {window.gameEnded = false;});
+    await wait(board, () => window.reportedResult === null);
 
     const geometry = await board.locator(root).evaluate(svg => {
         const rectangle = document.querySelector('wc-chess-board').getBoundingClientRect();
@@ -142,6 +154,28 @@ async function run(browser) {
     assert.equal(geometry[0].length, 3, 'knight arrow should follow two legs');
     const [first, fourth] = [geometry[0].tip, geometry[3].tip];
     assert.ok(Math.hypot(first[0] - fourth[0], first[1] - fourth[1]) >= .22, 'e4 arrowheads overlap');
+    await board.evaluate(() => {window.mineOnly = true;});
+    await wait(board, () => document.querySelector('[data-boardlens="overlay"]').shadowRoot.querySelectorAll('text').length === 2);
+    assert.deepEqual(await labels(), ['1', '2']);
+    const arrowPaths = await board.locator(root).evaluate(svg => Array.from(svg.querySelectorAll('use[data-lookahead-ply]'),
+        use => [use.dataset.move, svg.querySelector(use.getAttribute('href') + ' path').hasAttribute('stroke-dasharray')]));
+    assert.deepEqual(arrowPaths, moves.map(move => [move, true]));
+    await board.evaluate(() => {
+        window.emptyFrames = 0;
+        window.focusReports = [];
+        window.lookaheadLimit = 2;
+        document.hasFocus = () => false;
+    });
+    await wait(board, () => window.focusReports.some(([focus]) => focus === false)
+        && document.querySelector('[data-boardlens="overlay"]').shadowRoot.querySelectorAll('use[data-lookahead-ply]').length === 2);
+    assert.deepEqual(await labels(), ['1']);
+    assert.equal(await board.evaluate(() => window.emptyFrames), 0, 'shortening cleared the visible overlay');
+    await board.evaluate(() => {
+        delete document.hasFocus;
+        delete window.lookaheadLimit;
+    });
+    await board.evaluate(() => {window.mineOnly = false;});
+    await wait(board, () => document.querySelector('[data-boardlens="overlay"]').shadowRoot.querySelectorAll('text').length === 4);
     await board.evaluate(() => {
         window.omitHint = true;
         window.showTestArrows = true;
@@ -207,7 +241,7 @@ async function run(browser) {
         instance = await startBrowser(profile);
         await run(instance.browser);
         console.log(process.env.BOARDLENS_LABELS_ONLY
-            ? 'Verified four readable numbers on the flipped board shafts, with separate e4 arrowheads.'
+            ? 'Verified numbered paths and shortening to two arrows while the board remains visible without focus.'
             : 'Verified numbered paths, window blur, hidden tab release, and delayed replies.');
     } finally {
         if (instance) {
