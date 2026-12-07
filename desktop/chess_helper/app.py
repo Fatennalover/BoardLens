@@ -241,6 +241,9 @@ class MainWindow(QMainWindow):
         self.settings_tabs.show()
         self.board_area.arrange()
         self.refresh_coach()
+        if self._ready:
+            self.repaint_board_visuals()
+            self.publish_reader_hints()
 
     def layout_board_toolbar(self):
         grid = self.workspace_toolbar.layout()
@@ -363,6 +366,8 @@ class MainWindow(QMainWindow):
         rectangle.moveLeft(max(available.left()+4,min(rectangle.left(),available.right()-rectangle.width()-4)))
         rectangle.moveTop(max(available.top()+26,min(rectangle.top(),available.bottom()-rectangle.height()-8)))
         self.setGeometry(rectangle)
+        if self._monitoring:
+            QTimer.singleShot(0, self.request_scan)
 
     def show_all_boards(self, enabled):
         self.workspace_stack.setCurrentIndex(1 if enabled and self.multi.count>1 else 0)
@@ -410,6 +415,11 @@ class MainWindow(QMainWindow):
         self.engine_settings_page.verticalScrollBar().setValue(0)
         self.open_settings()
         self.engine_kind.setFocus()
+
+    def open_lookahead_settings(self):
+        self.open_engine_settings()
+        self.engine_settings_page.ensureWidgetVisible(self.prediction_group)
+        self.predict_continuations.setFocus()
 
     def arrange_position_controls(self):
         editable = self.editable_position
@@ -970,8 +980,12 @@ class MainWindow(QMainWindow):
         eng.addLayout(profile_row)
         for index,entry in enumerate(engine_library.ENTRIES):
             self.engine_kind.setItemData(index,engine_profiles.description(entry.identity),Qt.ItemDataRole.ToolTipRole)
-        self.preset_combo=QComboBox();self.preset_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon);self.preset_combo.setMinimumContentsLength(10);self.preset_combo.addItem('Manual',None);self.preset_combo.setToolTip('Manual uses the individual settings below. Quick and Deep are saved Stockfish configurations. Save preset remembers your chosen engine and controls.');self.preset_combo.currentIndexChanged.connect(self.preset_selected);eng.addWidget(self.preset_combo)
-        preset_actions=QHBoxLayout();self._button('Save preset…',self.save_named_preset,preset_actions);self._button('Manage…',self.manage_presets,preset_actions);eng.addLayout(preset_actions)
+        saved_settings = QHBoxLayout()
+        self.preset_combo=QComboBox();self.preset_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon);self.preset_combo.setMinimumContentsLength(10);self.preset_combo.addItem('Manual',None);self.preset_combo.setToolTip('Load a saved engine and analysis configuration. Manual uses your current settings.');self.preset_combo.currentIndexChanged.connect(self.preset_selected)
+        saved_settings.addWidget(QLabel("Saved settings"))
+        saved_settings.addWidget(self.preset_combo, 1)
+        self._button('Manage saved settings…', self.manage_presets, saved_settings)
+        eng.addLayout(saved_settings)
         self._button("Engine library…",self.open_engine_library,eng)
         self._button("Arrow engines…",self.extra_engines.edit,eng)
         evaluation_box=QGroupBox('Evaluation bar');evaluation_form=QFormLayout(evaluation_box)
@@ -1038,15 +1052,7 @@ class MainWindow(QMainWindow):
         controls.addRow("Search depth", self.depth)
         self.multipv = QSpinBox()
         self.multipv.setRange(1, 10)
-        controls.addRow("Suggested moves", self.multipv)
-        candidates = QHBoxLayout()
-        self.preset_buttons = []
-        for count in range(1, 6):
-            preset = self._button(str(count), lambda checked=False, n=count: self.recommendation_preset(n), candidates)
-            preset.setAccessibleName(f"Show {count} suggested {'move' if count == 1 else 'moves'}")
-            preset.setFixedWidth(50)
-            self.preset_buttons.append((count, preset))
-        controls.addRow("Move presets", candidates)
+        self.multipv.hide()  # The board toolbar owns the visible Suggestions control.
         self.threads = QSpinBox()
         self.threads.setRange(1, max(1, os.cpu_count() or 2))
         self.threads.setToolTip("Threads per board. Each detected board has an independent Stockfish search.")
@@ -1074,13 +1080,23 @@ class MainWindow(QMainWindow):
         self.early_suggestions.setChecked(True)
         self.early_suggestions.toggled.connect(self.visual_settings_changed)
         eng.addWidget(self.early_suggestions)
-        self.predict_continuations=QCheckBox('Predict opponent and my next move');self.predict_continuations.setChecked(True);self.predict_continuations.toggled.connect(self.prediction_controls_changed);eng.addWidget(self.predict_continuations)
-        prediction_form=QFormLayout();prediction_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        self.prediction_plies=QSpinBox();self.prediction_plies.setRange(1,MAX_LOOKAHEAD_PLIES);self.prediction_plies.setValue(3);self.prediction_plies.setSuffix(' plies')
-        self.prediction_plies.setToolTip("One ply is one side’s move. Two plies form a full move. The candidate move is included.")
-        self.prediction_seconds=QDoubleSpinBox();self.prediction_seconds.setRange(.1,60);self.prediction_seconds.setValue(3);self.prediction_seconds.setSingleStep(.5);self.prediction_seconds.setSuffix(' s')
+        self.prediction_group = QGroupBox("Look ahead")
+        prediction_form=QFormLayout(self.prediction_group);prediction_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.predict_continuations=QCheckBox('Predict replies');self.predict_continuations.setChecked(True);self.predict_continuations.toggled.connect(self.prediction_controls_changed);prediction_form.addRow(self.predict_continuations)
+        self.prediction_plies=QSpinBox();self.prediction_plies.setRange(1,MAX_LOOKAHEAD_PLIES);self.prediction_plies.setValue(3);self.prediction_plies.setSuffix(' moves');self.prediction_plies.setKeyboardTracking(False)
+        self.prediction_plies.setToolTip("Each move by either side counts as one. The suggested move is included.")
+        self.prediction_seconds=QDoubleSpinBox();self.prediction_seconds.setRange(.1,60);self.prediction_seconds.setValue(3);self.prediction_seconds.setSingleStep(.1);self.prediction_seconds.setSuffix(' s');self.prediction_seconds.setKeyboardTracking(False)
         self.prediction_seconds.setToolTip("Time allowed for extra moves after the initial suggestion. A model prediction already in progress can finish after this budget.")
-        prediction_form.addRow('Lookahead length',self.prediction_plies);prediction_form.addRow('Reply time budget',self.prediction_seconds);eng.addLayout(prediction_form)
+        prediction_form.addRow('Predicted line length',self.prediction_plies);prediction_form.addRow('Reply time budget',self.prediction_seconds)
+        color = QColor(self.settings.get("lookahead_arrow_color", "#c7a5ff"))
+        self.lookahead_color = ArrowColorButton(color.name() if color.isValid() else "#c7a5ff", "Look ahead arrow color")
+        self.lookahead_color.color_changed.connect(self.change_lookahead_style)
+        prediction_form.addRow("Arrow color", self.lookahead_color)
+        self.lookahead_my_numbers = QCheckBox("Number only my moves")
+        self.lookahead_my_numbers.setToolTip("Number the moves for the color at the bottom. Opponent replies still appear as arrows.")
+        self.lookahead_my_numbers.toggled.connect(self.change_lookahead_style)
+        prediction_form.addRow(self.lookahead_my_numbers)
+        eng.addWidget(self.prediction_group)
         for field in (self.prediction_plies, self.prediction_seconds):
             field.valueChanged.connect(self.prediction_controls_changed)
         refresh_note=QLabel("Screen refresh: 45 ms target.")
@@ -1138,6 +1154,7 @@ class MainWindow(QMainWindow):
         display = QWidget()
         display_layout = QVBoxLayout(display)
         self.overlay_enabled = QCheckBox("Screen arrows")
+        self.overlay_enabled.hide()  # The board toolbar owns the visible Screen arrows control.
         self.overlay_enabled.setToolTip("Show arrows on the scanned board and in connected browser tabs.")
         self.arrow_labels = QCheckBox("Rank labels")
         self.show_white = QCheckBox("White moves")
@@ -1147,10 +1164,11 @@ class MainWindow(QMainWindow):
         self.rank_second = QCheckBox("#2 · Alternative")
         self.rank_others = QCheckBox("#3 and more")
         for field in (self.rank_second, self.rank_others):
-            field.setToolTip("Increase Suggested moves in Engine and Moves to draw here to use this filter.")
+            field.setToolTip("Increase Suggestions on the board toolbar and Moves to draw here to use this filter.")
         for field in (self.overlay_enabled,self.show_white,self.show_black,self.show_reply,self.rank_best,self.rank_second,self.rank_others):
             field.setChecked(field is not self.rank_others)
-            display_layout.addWidget(field)
+            if field is not self.overlay_enabled:
+                display_layout.addWidget(field)
             field.toggled.connect(self.visual_settings_changed)
         display_layout.addWidget(self.arrow_labels)
         self.arrow_labels.toggled.connect(self.visual_settings_changed)
@@ -1165,7 +1183,7 @@ class MainWindow(QMainWindow):
         self.overlap_arrow_button.color_changed.connect(self.change_overlap_color)
         visual_form.addRow("Overlap color", self.overlap_arrow_button)
         display_layout.addLayout(visual_form)
-        note=QLabel("The #2 and #3 filters become available when Suggested moves in Engine and Moves to draw are high enough. Arrows let clicks through.")
+        note=QLabel("The #2 and #3 filters require enough suggestions and arrows. Arrows let clicks through.")
         note.setWordWrap(True)
         display_layout.addWidget(note)
         display_layout.addStretch()
@@ -1193,7 +1211,7 @@ class MainWindow(QMainWindow):
         self.dashed_reply.setToolTip("Cyan shows the opponent reply AFTER your suggested move. Turn this on for a dashed shaft.")
         self.dashed_reply.toggled.connect(self.visual_settings_changed);display_layout.insertWidget(0,self.dashed_reply)
         legend=QLabel("Gold: best · Blue: alternative\nCyan: reply after the best move");legend.setWordWrap(True);display_layout.insertWidget(1,legend)
-        move_sections=[('Recommendations',(self.overlay_enabled,self.show_white,self.show_black,self.show_reply,self.rank_best,self.rank_second,self.rank_others,self.arrow_labels,self.dashed_reply)),('Threats',(self.threats_enabled,self.threat_attacks,self.threat_mates))]
+        move_sections=[('Recommendations',(self.show_white,self.show_black,self.show_reply,self.rank_best,self.rank_second,self.rank_others,self.arrow_labels,self.dashed_reply)),('Threats',(self.threats_enabled,self.threat_attacks,self.threat_mates))]
         for title,fields in move_sections:
             group=QGroupBox(title);column=QVBoxLayout(group);column.setSpacing(8)
             for field in fields:display_layout.removeWidget(field);column.addWidget(field)
@@ -1276,42 +1294,7 @@ class MainWindow(QMainWindow):
         empty.addStretch()
         self.board_stack.addWidget(self.empty_panel)
         mid.addWidget(self.board_stack,1)
-        lookahead_dialog = QDialog(self)
-        lookahead_dialog.setWindowTitle("Look ahead")
-        lookahead_dialog.setModal(True)
-        lookahead = QFormLayout(lookahead_dialog)
-        lookahead.setSpacing(8)
-        self.lookahead_count = QSpinBox()
-        self.lookahead_count.setAccessibleName("Look ahead")
-        self.lookahead_count.setRange(1, MAX_LOOKAHEAD_PLIES)
-        self.lookahead_count.setSuffix(" moves")
-        self.lookahead_count.setSpecialValueText("Off")
-        self.lookahead_count.setKeyboardTracking(False)
-        self.lookahead_count.setToolTip("Maximum moves in the predicted line. Each move by either side counts as one.")
-        lookahead.addRow("Predicted line length", self.lookahead_count)
-        color = QColor(self.settings.get("lookahead_arrow_color", "#c7a5ff"))
-        self.lookahead_color = ArrowColorButton(color.name() if color.isValid() else "#c7a5ff", "Look Ahead arrow color")
-        self.lookahead_color.color_changed.connect(self.change_lookahead_style)
-        lookahead.addRow("Arrow color", self.lookahead_color)
-
-        self.lookahead_my_numbers = QCheckBox("Number only my moves")
-        self.lookahead_my_numbers.setToolTip(
-            "Number the moves for the color at the bottom. Opponent replies still appear as arrows.")
-        self.lookahead_my_numbers.toggled.connect(self.change_lookahead_style)
-        lookahead.addRow(self.lookahead_my_numbers)
-
-        self.lookahead_budget = QDoubleSpinBox()
-        self.lookahead_budget.setAccessibleName("Reply time")
-        self.lookahead_budget.setRange(self.prediction_seconds.minimum(), self.prediction_seconds.maximum())
-        self.lookahead_budget.setSingleStep(.1)
-        self.lookahead_budget.setSuffix(" s")
-        self.lookahead_budget.setKeyboardTracking(False)
-        self.lookahead_budget.setToolTip(self.prediction_seconds.toolTip())
-        self.lookahead_count.valueChanged.connect(self.change_lookahead)
-        self.lookahead_budget.valueChanged.connect(self.change_lookahead)
-        lookahead.addRow("Reply time", self.lookahead_budget)
-        self._button("Done", lookahead_dialog.accept, lookahead)
-        self.lookahead_button = self._button("Look ahead…", lookahead_dialog.show, options)
+        self.lookahead_button = self._button("Look ahead…", self.open_lookahead_settings, options)
         self.lookahead_button.setToolTip("Set the predicted line length, reply time, and arrow numbering.")
         for index in range(options.count()):
             options.setStretch(index, 1)
@@ -1982,31 +1965,14 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             self.status(f"Could not save preferences: {exc}")
 
-    def sync_lookahead(self, *_):
-        if not hasattr(self, "lookahead_count"):
-            return
-        enabled = self.predict_continuations.isChecked()
-        with QSignalBlocker(self.lookahead_count), QSignalBlocker(self.lookahead_budget):
-            self.lookahead_count.setValue(self.prediction_plies.value() if enabled else 1)
-            self.lookahead_budget.setValue(self.prediction_seconds.value())
-        self.lookahead_budget.setEnabled(enabled and self.prediction_plies.value() > 1)
-
-    def change_lookahead(self, *_):
-        count = self.lookahead_count.value()
-        with QSignalBlocker(self.predict_continuations), QSignalBlocker(self.prediction_plies), QSignalBlocker(self.prediction_seconds):
-            self.predict_continuations.setChecked(count > 1)
-            if count > 1:
-                self.prediction_plies.setValue(count)
-            self.prediction_seconds.setValue(self.lookahead_budget.value())
-        self.prediction_controls_changed()
-        self.queue_autosave()
-        if self._ready and self.editable_position and not self._reviewing and not self.game_ended:
-            self.suggest()
-
     def prediction_controls_changed(self,*_):
         for field in (self.prediction_plies,self.prediction_seconds):field.setEnabled(self.predict_continuations.isChecked())
-        self.sync_lookahead()
+        was_analyzing = self.result is not None or self.job is not None
         self.engine_settings_changed(release_move=False, keep_result=True)
+        confirmed = self._monitoring and self._screen_confirmed and self._turn_known
+        if (self._ready and not self._applying_preset and not self._reviewing and not self.game_ended
+                and (self.editable_position or confirmed) and was_analyzing):
+            self.suggest(prediction_only=True)
 
     def mode_changed(self, *_):
         time_only = engine_config.is_tiny(self) or engine_config.entry(self).kind == 'toby'
@@ -2444,27 +2410,65 @@ class MainWindow(QMainWindow):
             try:self.analysis_presets.apply_preset(identity);self.status('Preset loaded. Settings save automatically.')
             except (ValueError,OSError) as exc:self.mark_custom_preset();self.status(str(exc))
 
-    def save_named_preset(self):
-        name,ok=QInputDialog.getText(self,'Save analysis preset','Preset name',text='My preset')
-        if ok:
-            try:self.analysis_presets.save_preset(name);self.status('Analysis preset saved.')
-            except (ValueError,OSError) as exc:self.status(str(exc))
-
     def manage_presets(self):
-        items=[p for p in self.analysis_presets.store.list() if not p['builtin']]
-        if not items:self.status('Save a custom preset first.');return
-        selected,ok=QInputDialog.getItem(self,'Manage presets','Choose preset',[p['name'] for p in items],editable=False)
-        if not ok:return
-        item=next(p for p in items if p['name']==selected)
-        action,ok=QInputDialog.getItem(self,'Manage '+selected,'Action',['Update from current settings','Rename','Remove'],editable=False)
-        if not ok:return
-        try:
-            if action=='Update from current settings':self.analysis_presets.save_preset(item['name'],item['id'])
-            elif action=='Remove':self.analysis_presets.store.delete(item['id']);self.analysis_presets.refresh_presets()
+        parent = self.settings_dialog if self.settings_dialog.isVisible() else self
+        dialog = QDialog(parent)
+        dialog.setWindowTitle("Manage saved settings")
+        layout = QVBoxLayout(dialog)
+        description = QLabel("Save your current engine, search, and arrow settings together so you can load them again.")
+        description.setWordWrap(True)
+        layout.addWidget(description)
+        entries = QComboBox()
+        entries.setAccessibleName("Custom saved settings")
+        layout.addWidget(entries)
+        self._button("Save current settings…", lambda: edit("new"), layout)
+        update = self._button("Update from current settings", lambda: edit("update"), layout)
+        rename = self._button("Rename…", lambda: edit("rename"), layout)
+        remove = self._button("Remove", lambda: edit("remove"), layout)
+        self._button("Done", dialog.accept, layout)
+
+        def populate(selected=None):
+            entries.clear()
+            for item in self.analysis_presets.store.list():
+                if not item["builtin"]:
+                    entries.addItem(item["name"], item["id"])
+            available = entries.count() > 0
+            if not available:
+                entries.addItem("No custom settings saved")
             else:
-                name,ok=QInputDialog.getText(self,'Rename preset','New name',text=item['name'])
-                if ok:self.analysis_presets.store.save(name,item['settings'],item['id']);self.analysis_presets.refresh_presets()
-        except (ValueError,OSError) as exc:self.status(str(exc))
+                entries.setCurrentIndex(max(0, entries.findData(selected)))
+            for control in (entries, update, rename, remove):
+                control.setEnabled(available)
+
+        def edit(action):
+            store = self.analysis_presets.store
+            identity = entries.currentData()
+            try:
+                if action == "new":
+                    name, accepted = QInputDialog.getText(dialog, "Save settings", "Name")
+                    if not accepted:
+                        return
+                    identity = self.analysis_presets.save_preset(name)
+                elif action == "update":
+                    item = store.get(identity)
+                    self.analysis_presets.save_preset(item["name"], identity)
+                elif action == "rename":
+                    item = store.get(identity)
+                    name, accepted = QInputDialog.getText(dialog, "Rename saved settings", "Name", text=item["name"])
+                    if not accepted:
+                        return
+                    store.save(name, item["settings"], identity)
+                else:
+                    store.delete(identity)
+                self.analysis_presets.refresh_presets()
+                self.queue_autosave()
+                populate(identity)
+            except (ValueError, OSError) as error:
+                QMessageBox.warning(dialog, "Saved settings", str(error))
+
+        populate(self.preset_combo.currentData())
+        dialog.resize(410, dialog.sizeHint().height())
+        dialog.exec()
 
     def copy_text(self,value):
         copied=bool(value)
@@ -2523,7 +2527,7 @@ class MainWindow(QMainWindow):
                               self.playing_style.currentText() if self.playing_style.isEnabled() else 'Balanced',engine_config.entry(self).identity,self.predict_continuations.isChecked(),self.prediction_plies.value(),self.prediction_seconds.value(),
                               maia_variation=self.maia_variation.isChecked())
 
-    def suggest(self, checked=False, from_poll=False):
+    def suggest(self, checked=False, from_poll=False, *, prediction_only=False):
         try:
             if self._reviewing:
                 return
@@ -2550,10 +2554,13 @@ class MainWindow(QMainWindow):
             path = self.analysis_command()
             if self.job and from_poll:
                 return
+            previous = self.displayed_result(self.result) if prediction_only else None
             self.invalidate(preserve_eval=True, keep_result=True)
             self.last_requested_fen = board.fen()
             self.job = job = EngineJob()
             job.session = self.engine_session
+            if previous and previous.get('fen') == board.fen() and not previous.get('provisional'):
+                job.previous_recommendation = deepcopy(previous)
             generation = self.generation
             job.on_update=lambda result:self.engine_signals.progress.emit(generation,result)
             settings = self.search_settings()
@@ -3028,7 +3035,6 @@ class MainWindow(QMainWindow):
         self.playing_style.setEnabled(not tiny and not human and selected.kind!='flounder' and (not stockfish or self.strength_mode.currentText()=='Full strength'))
         self.multipv.setMaximum(1 if tiny else 10)
         self.quick_arrow_count.setEnabled(not tiny)
-        for count,button in self.preset_buttons:button.setEnabled(not tiny or count==1)
         self.engine_profile_label.setText(engine_profiles.summary(selected.identity))
         self.engine_capabilities.setText('One move · no evaluation' if tiny else '')
         self.strength_mode.setEnabled(stockfish)

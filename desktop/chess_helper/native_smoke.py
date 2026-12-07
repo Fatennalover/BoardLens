@@ -23,6 +23,7 @@ def begin(app,window,path):
         window.source.setCurrentIndex(0);window.seconds.setValue(.15);window.threads.setValue(1)
         window.new_game()
         window.maia_variation.setChecked(True)
+        window.overlay_enabled.setChecked(True)
         window.predict_continuations.setChecked(True)
         window.prediction_plies.setValue(4)
         window.prediction_seconds.setValue(5)
@@ -30,7 +31,9 @@ def begin(app,window,path):
         window.suggest()
     except Exception as error:report['error']=str(error)
     timer=QTimer(window)
+    first_move = None
     def finish():
+        nonlocal first_move
         ready=window.result and window.job is None
         if not report.get('error') and not ready and time.monotonic()-started<60:return
         if ready:
@@ -39,10 +42,20 @@ def begin(app,window,path):
                 assert result.get('recommendation_type') == 'Human variation', 'Human variation did not reach Stockfish'
                 position = window.tracker.board.copy()
                 variation = result['lines'][0]['pv_moves']
-                assert len(variation) == 4, 'Look ahead did not complete all four plies'
+                requested = 4 if first_move is None else 6
+                assert len(variation) == requested, f'Look ahead did not complete all {requested} moves'
                 for uci in variation:
                     position.push_uci(uci)
-                report['human_variation'] = {'enabled': True, 'plies': len(variation)}
+                if first_move is None:
+                    first_move = move
+                    window.prediction_plies.setValue(6)
+                    return
+                assert move == first_move, 'Changing Look ahead replaced the first move'
+                for compact in (True, False):
+                    window.toggle_compact(compact)
+                    plies = [arrow['lookahead_ply'] for arrow in window.board_view.arrows if 'lookahead_ply' in arrow]
+                    assert plies == list(range(1, 7)), 'Compact layout hid Look ahead arrows'
+                report['human_variation'] = {'enabled': True, 'plies': len(variation), 'compact_arrows': True}
             except Exception as error:
                 report['error'] = f'Human variation self-test: {error}'
             if sys.platform=='darwin' and os.environ.get('BOARDLENS_VERIFY_EVAL_OVERLAY'):

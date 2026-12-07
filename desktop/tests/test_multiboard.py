@@ -209,7 +209,8 @@ def test_shortening_lookahead_keeps_live_arrows_during_recalculation(qt, monkeyp
         w.browser_reader = BrowserReader(port=0)
         w.overlay_enabled.setChecked(True)
         w.stick_to_move.setChecked(False)
-        w.lookahead_count.setValue(6)
+        w.predict_continuations.setChecked(True)
+        w.prediction_plies.setValue(6)
         w.lookahead_my_numbers.setChecked(True)
         board = chess.Board()
         frames = w.browser_reader.accept({"source": "fixture", "visible": True, "focused": True,
@@ -235,8 +236,9 @@ def test_shortening_lookahead_keeps_live_arrows_during_recalculation(qt, monkeyp
         monkeypatch.setattr(EngineJob, "run", refresh)
         monkeypatch.setattr(w, "analysis_command", lambda: "fixture")
         monkeypatch.setattr(w.evaluations, "request", lambda board: None)
-        w.lookahead_count.setValue(2)
-        MainWindow.suggest(w, from_poll=True)
+        w.prediction_plies.setValue(2)
+        if w.job is None:
+            MainWindow.suggest(w, from_poll=True)
         assert started.wait(1)
         assert w.job is not None
         assert [[(arrow["move"], arrow["lookahead_label"]) for arrow in arrows] for arrows in browser_arrows()

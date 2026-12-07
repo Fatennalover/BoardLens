@@ -94,6 +94,7 @@ class EngineJob:
         self.lock = threading.Lock()
         self.session=None
         self.on_update=None
+        self.previous_recommendation = None
 
     def cancel(self):
         self.cancelled.set()
@@ -140,9 +141,19 @@ class EngineJob:
 
     def _search(self, engine, board, settings):
         started = time.monotonic()
-        result = self._search_once(engine, board, settings)
+        previous = self.previous_recommendation
+        reused = previous and previous.get('fen') == board.fen()
+        result = deepcopy(previous) if reused else self._search_once(engine, board, settings)
         if self.cancelled.is_set():
             return None
+        if reused:
+            result.pop('waiting_for_analysis', None)
+            if not settings.predict_continuations:
+                for line in result['lines']:
+                    line.update(describe_continuation(board, [line['move']]))
+                    line.pop('prediction', None)
+                    line.pop('reply_status', None)
+                result.update(continuation_pending=False, prediction=None)
         if not result or not settings.predict_continuations:
             return result
 
@@ -150,11 +161,15 @@ class EngineJob:
         budget = max(.1, min(60., float(settings.prediction_seconds)))
         deadline = time.monotonic() + budget
         callback = self.on_update
-        elapsed = result.get("elapsed", 0.)
+        elapsed = result.get("primary_elapsed", result.get("elapsed", 0.))
         policy = settings.engine_kind in ('maia3', 'maia2', 'maia1', 'neural', 'allie')
-        estimate = elapsed if policy else 0.
+        # The root pass may include loading the model. Use a warm reply to estimate the next one.
+        estimate = 0.
         candidates = []
         for line in result["lines"]:
+            line.pop("prediction_error", None)
+            line.pop("reply_status", None)
+            line.pop("prediction", None)
             pv = describe_continuation(board, (line.get("pv_moves") or [line["move"]])[:target])
             line.update(pv)
             position = board.copy()
@@ -186,7 +201,7 @@ class EngineJob:
                         break
                     if self.cancelled.is_set():
                         return None
-                    seconds = min(settings.seconds, remaining / (len(pending)-index))
+                    seconds = min(settings.seconds, budget, remaining / (len(pending)-index))
                     limits = replace(settings, multipv=1, seconds=seconds, predict_continuations=False,
                                      mode="Time + depth" if settings.mode == "Depth" else settings.mode)
                     try:

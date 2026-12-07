@@ -66,7 +66,7 @@ jobs:
           if (Test-Path $report) { Get-Content $report }
           if ($p.ExitCode -ne 0) { throw 'Native launcher self-test failed' }
           $result = Get-Content $report | ConvertFrom-Json
-          if (-not $result.legal_move -or $result.error -or $result.console_window -ne 0 -or -not $result.human_variation.enabled -or $result.human_variation.plies -ne 4) { throw ($result | ConvertTo-Json) }
+          if (-not $result.legal_move -or $result.error -or $result.console_window -ne 0 -or -not $result.human_variation.enabled -or $result.human_variation.plies -ne 6 -or -not $result.human_variation.compact_arrows) { throw ($result | ConvertTo-Json) }
           Get-Content $report
       - name: Test Mac GUI app
         if: runner.os == 'macOS'

@@ -156,7 +156,7 @@ def test_prediction_length_changes_real_number_of_provider_calls(monkeypatch,kin
     calls.clear();job._search(None,chess.Board(),SearchSettings(engine_kind=kind,prediction_plies=1))
     assert len(calls)==1
 
-@pytest.mark.parametrize("budget,expected_passes", [(.1, 1), (.5, 2)])
+@pytest.mark.parametrize("budget,expected_passes", [(.1, 2), (.5, 2)])
 def test_reply_budget_stops_new_passes_without_hiding_primary_move(monkeypatch, budget, expected_passes):
     import chess_helper.engine as module
     clock=[0.];calls=[];job=EngineJob();updates=[]
@@ -260,8 +260,6 @@ def test_illegal_tail_is_never_published_as_a_reply():
 
 
 def test_lookahead_is_available_from_board_toolbar(qt):
-    from PySide6.QtWidgets import QDialog
-
     window = MainWindow()
     try:
         window.show()
@@ -279,11 +277,10 @@ def test_lookahead_is_available_from_board_toolbar(qt):
                 assert preceding.geometry().right() < window.lookahead_button.geometry().left()
 
         window.lookahead_button.click()
-        dialog = next(dialog for dialog in window.findChildren(QDialog) if dialog.windowTitle() == "Look ahead")
-        assert dialog.isVisible()
-        assert window.lookahead_count.isEnabled()
-        assert window.lookahead_budget.isVisible()
-        dialog.accept()
+        assert window.settings_dialog.isVisible()
+        assert window.settings_tabs.currentWidget() is window.engine_settings_page
+        assert window.prediction_plies.isVisible()
+        assert window.prediction_seconds.isVisible()
     finally:
         window.close()
 
@@ -293,10 +290,7 @@ def test_lookahead_is_available_from_board_toolbar(qt):
     (False, [None, "1", None, "2", None, "3"]),
 ])
 def test_six_ply_line_text_and_numbered_preview_arrows(qt, monkeypatch, white_bottom, expected):
-    from PySide6.QtWidgets import QDialog
-
     window = MainWindow()
-    dialog = next(child for child in window.findChildren(QDialog) if child.windowTitle() == "Look ahead")
     try:
         board = chess.Board()
         moves = [chess.Move.from_uci(uci) for uci in
@@ -316,6 +310,8 @@ def test_six_ply_line_text_and_numbered_preview_arrows(qt, monkeypatch, white_bo
         assert "6 plies" in window.predicted_line.text()
         assert window.predicted_line.text().endswith("cxd4")
         assert [(arrow["move"], arrow["label"], arrow["dashed"]) for arrow in window.board_view.arrows] == [(move, str(i), True) for i, move in enumerate(moves, 1)]
+        window.toggle_compact(True)
+        assert [arrow["move"] for arrow in window.board_view.arrows] == moves
         window.lookahead_button.click()
         window.lookahead_my_numbers.click()
         assert [arrow["label"] for arrow in window.board_view.arrows] == expected
@@ -327,5 +323,24 @@ def test_six_ply_line_text_and_numbered_preview_arrows(qt, monkeypatch, white_bo
         window.restore()
         assert window.lookahead_my_numbers.isChecked()
     finally:
-        dialog.accept()
         window.close()
+
+
+def test_refreshing_lookahead_extends_the_same_recommendation_after_a_cold_model(monkeypatch):
+    board = chess.Board()
+    job = EngineJob()
+    moves = ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6"]
+    job.previous_recommendation = summarize(board, [{"pv": [chess.Move.from_uci(uci) for uci in moves[:3]]}],
+                                            "Fixture", allow_unscored=True)
+    job.previous_recommendation["elapsed"] = 10.
+    calls = []
+
+    def followup(engine, position, settings):
+        calls.append(position.ply())
+        move = chess.Move.from_uci(moves[position.ply()])
+        return summarize(position, [{"pv": [move]}], "Fixture", allow_unscored=True)
+
+    monkeypatch.setattr(job, "_search_once", followup)
+    result = job._search(None, board, SearchSettings(engine_kind="maia3", prediction_plies=6))
+    assert calls == [3, 4, 5]
+    assert result["lines"][0]["pv_moves"] == moves

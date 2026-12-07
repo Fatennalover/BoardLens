@@ -19,8 +19,9 @@ class AnalysisPresets:
         identity=self.store.save(name,self.preset_values(),identity);self.refresh_presets();return identity
 
     def refresh_presets(self):
-        w=self.window;w.preset_combo.blockSignals(True);w.preset_combo.clear();w.preset_combo.addItem('Manual',None)
+        w=self.window;selected=w.preset_combo.currentData();w.preset_combo.blockSignals(True);w.preset_combo.clear();w.preset_combo.addItem('Manual',None)
         for item in self.store.list():w.preset_combo.addItem(item['name'],item['id'])
+        w.preset_combo.setCurrentIndex(max(0,w.preset_combo.findData(selected)))
         w.preset_combo.blockSignals(False)
 
     def apply_preset(self,identity):

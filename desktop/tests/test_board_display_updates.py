@@ -4,7 +4,7 @@ import pytest
 from chess_helper import engine_library
 from chess_helper.app import MainWindow
 from chess_helper.core import evaluation_text
-from chess_helper.engine import summarize
+from chess_helper.engine import EngineJob, summarize
 from chess_helper.move_advantage import comparison_rows
 from chess_helper.threats import presentation
 from test_app_engine import wait
@@ -190,19 +190,50 @@ def test_predicted_line_is_separate_from_the_current_arrow_count(qt):
 
 
 
-def test_lookahead_board_controls_update_the_reply_budget(qt, monkeypatch):
+def test_engine_settings_refresh_the_current_lookahead(qt, monkeypatch):
     window = MainWindow()
     try:
         window.source.setCurrentIndex(0)
+        window.job = EngineJob()
         requests = []
-        monkeypatch.setattr(window, "suggest", lambda: requests.append(window.search_settings()))
-        window.lookahead_count.setValue(5)
-        window.lookahead_budget.setValue(.1)
+        monkeypatch.setattr(window, "suggest", lambda **_: requests.append(window.search_settings()))
+        window.prediction_plies.setValue(6)
+        assert requests[-1].prediction_plies == 6
+        window.job = EngineJob()
+        window.prediction_seconds.setValue(.1)
         assert window.predict_continuations.isChecked()
-        assert window.prediction_plies.value() == 5
+        assert window.prediction_plies.value() == 6
         assert requests[-1].prediction_seconds == .1
-        window.lookahead_count.setValue(1)
-        assert not window.predict_continuations.isChecked()
-        assert not window.lookahead_budget.isEnabled()
+        window.predict_continuations.setChecked(False)
+        assert not window.prediction_seconds.isEnabled()
+    finally:
+        window.close()
+
+
+def test_manage_saved_settings_opens_with_no_custom_entries(qt, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QComboBox, QInputDialog, QPushButton
+
+    window = MainWindow()
+    observed = []
+    try:
+        window.toggle_compact(True)
+        window.open_engine_settings()
+        monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("My setup", True))
+
+        def save_in_dialog():
+            dialog = qt.activeModalWidget()
+            entries = dialog.findChild(QComboBox)
+            observed.append((dialog.parent() is window.settings_dialog, entries.isEnabled()))
+            save = next(button for button in dialog.findChildren(QPushButton)
+                        if button.text() == "Save current settings…")
+            save.click()
+            observed.append((entries.currentText(), entries.isEnabled()))
+            dialog.accept()
+
+        QTimer.singleShot(0, save_in_dialog)
+        window.manage_presets()
+        assert observed == [(True, False), ("My setup", True)]
+        assert window.preset_combo.findText("My setup") >= 0
     finally:
         window.close()

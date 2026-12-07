@@ -481,8 +481,8 @@
     ],
     "steps": [
       "Configure the engine and arrows.",
-      "Use Save preset and enter a name.",
-      "Choose a saved preset to load it; Manage renames, updates or removes custom entries."
+      "Open Manage saved settings and choose Save current settings.",
+      "Choose a saved setup to load it. Manage saved settings also lets you rename, update, or remove a setup."
     ],
     "details": "Presets include limits, strength, style, move count, arrow filters and threats. They exclude screen refresh, display choice, connection keys and readers. Missing engines must be installed first.",
     "controls": [],
@@ -1027,7 +1027,7 @@
     ],
     "steps": [
       "Choose an engine and adjust its supported controls.",
-      "Save preset stores that combination under a name.",
+      "Manage saved settings lets you save that combination under a name.",
       "Quick analysis and Deep analysis are ready-made Stockfish configurations."
     ],
     "details": "Analysis limit chooses when search finishes. Time uses seconds; Depth uses plies of search; Time + depth stops at the first limit. Adaptive searches within both caps. Manual itself does not start analysis; Suggest or Auto suggest does.",
