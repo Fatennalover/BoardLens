@@ -28,12 +28,12 @@ public class EarlyArrowTest {
       for(int i=0;i<lines.length;i++){
         var line=new PhoneEngine.Line(lines[i][0],0,null,i+1,Arrays.asList(lines[i]));var result=new PhoneEngine.Result(board.fen(),"Stockfish",Collections.singletonList(line));
         publish.invoke(service,result,board,new Rect(0,200,512,712),true,0L,false);
-        assertEquals(Collections.emptyList(),get(service,"lastArrows"));
+        assertTrue(PhoneMoveHints.arrows(board, (PhoneEngine.Result) get(service,"recommendation"), prefs, true).isEmpty());
       }
       assertTrue(ScreenService.suggestion.contains("predicted only"));
       var finalLine=new PhoneEngine.Line("g8f6",0,null,18,Arrays.asList("g8f6","b1c3"));
       publish.invoke(service,new PhoneEngine.Result(board.fen(),"Stockfish",Collections.singletonList(finalLine)),board,new Rect(0,200,512,712),true,0L,true);
-      assertEquals(Collections.emptyList(),get(service,"lastArrows"));
+      assertTrue(PhoneMoveHints.arrows(board, (PhoneEngine.Result) get(service,"recommendation"), prefs, true).isEmpty());
     } finally {controller.destroy();Shadows.shadowOf(Looper.getMainLooper()).idle();ScreenService.phoneVisible=false;}
   }
 }

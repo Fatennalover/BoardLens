@@ -1,6 +1,8 @@
 package app.boardlens.companion;
 
-import android.app.Activity;
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -18,7 +20,8 @@ import java.util.concurrent.CancellationException;
 
 final class MoveAdvantageDialog implements AutoCloseable {
     private static final String[] LIMITS = {"Time + depth", "Time", "Depth"};
-    private final Activity activity;
+    private final Context context;
+    private final Handler main = new Handler(Looper.getMainLooper());
     private final SharedPreferences preferences;
     private final MobileUi ui;
     private AlertDialog dialog;
@@ -35,36 +38,65 @@ final class MoveAdvantageDialog implements AutoCloseable {
     private StudioBoard preview;
     private String scorer;
 
-    MoveAdvantageDialog(Activity activity) {
-        this.activity = activity;
-        ui = new MobileUi(activity);
-        preferences = activity.getSharedPreferences("move_advantage", Activity.MODE_PRIVATE);
+    MoveAdvantageDialog(Context context) {
+        this.context = context;
+        ui = new MobileUi(context);
+        preferences = context.getSharedPreferences("move_advantage", Context.MODE_PRIVATE);
     }
 
     void show(ChessPosition board) {
         if (dialog != null) return;
-        List<EngineCatalog.Entry> catalog = new ArrayList<>();
-        String savedScorer = preferences.getString("engine", "stockfish");
-        int selected = 0;
-        for (EngineCatalog.Entry entry : EngineCatalog.ALL) {
-            if (entry.tiny()) continue;
-            if (!entry.id().equals("stockfish") && !EngineCatalog.ready(activity, entry.id())) continue;
-            if (entry.id().equals(savedScorer)) selected = catalog.size();
-            catalog.add(entry);
-        }
-        scorer = catalog.get(selected).id();
-        PhoneSettings currentSettings = new PhoneSettings(activity);
-        timeMs = preferences.getInt("time_ms", Math.round(currentSettings.evaluationSeconds() * 1000));
-        depth = preferences.getInt("depth", currentSettings.evaluationDepth());
-        mode = preferences.getString("mode", LIMITS[0]);
-        count = Math.max(0, Math.min(6, preferences.getInt("count", 3)));
-
-        ScrollView scroll = new ScrollView(activity);
+        ScrollView scroll = new ScrollView(context);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(ui.backdrop());
         LinearLayout content = ui.column();
         content.setPadding(ui.dp(20), ui.dp(14), ui.dp(20), ui.dp(16));
         scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
+        buildContent(content, false);
+        dialog = new AlertDialog.Builder(context).setTitle("Move advantage").setView(scroll)
+                .setNeutralButton("Engine library", (d, which) ->
+                        context.startActivity(new Intent(context, ModelsActivity.class)))
+                .setPositiveButton("Done", null).create();
+        dialog.setOnDismissListener(d -> {
+            dialog = null;
+            release();
+        });
+        dialog.show();
+        update(board);
+    }
+
+    void mount(LinearLayout page, ChessPosition board) {
+        buildContent(page, true);
+        update(board);
+    }
+
+    void unmount() {
+        if (dialog == null && worker != null) release();
+    }
+
+    private void buildContent(LinearLayout content, boolean compact) {
+        List<EngineCatalog.Entry> catalog = new ArrayList<>();
+        String savedScorer = preferences.getString("engine", "stockfish");
+        int selected = 0;
+        for (EngineCatalog.Entry entry : EngineCatalog.ALL) {
+            if (entry.tiny()) continue;
+            if (!entry.id().equals("stockfish") && !EngineCatalog.ready(context, entry.id())) continue;
+            if (entry.id().equals(savedScorer)) selected = catalog.size();
+            catalog.add(entry);
+        }
+        scorer = catalog.get(selected).id();
+        PhoneSettings currentSettings = new PhoneSettings(context);
+        timeMs = preferences.getInt("time_ms", Math.round(currentSettings.evaluationSeconds() * 1000));
+        depth = preferences.getInt("depth", currentSettings.evaluationDepth());
+        mode = preferences.getString("mode", LIMITS[0]);
+        count = Math.max(0, Math.min(6, preferences.getInt("count", 3)));
+
+        status = ui.text("", 14, MobileUi.FG, true);
+        results = ui.column();
+        if (compact) {
+            content.addView(status);
+            content.addView(results);
+        }
         content.addView(ui.text("Moves to compare", 14, MobileUi.MUTED, false));
         content.addView(new MobileUi.Stepper(ui, 0, 6, count, value -> {
             count = value;
@@ -74,16 +106,16 @@ final class MoveAdvantageDialog implements AutoCloseable {
         LinearLayout advanced = ui.column();
         advanced.setVisibility(View.GONE);
         content.addView(ui.button("Scoring settings", false,
-                () -> advanced.setVisibility(advanced.isShown() ? View.GONE : View.VISIBLE)));
+                () -> advanced.setVisibility(advanced.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE)));
         content.addView(advanced);
         String[] enginesList = catalog.stream().map(EngineCatalog.Entry::name).toArray(String[]::new);
-        advanced.addView(ui.choice("Scoring engine", enginesList, selected, index -> {
+        advanced.addView(choice(compact, "Scoring engine", enginesList, selected, index -> {
             scorer = catalog.get(index).id();
             preferences.edit().putString("engine", scorer).apply();
             compare();
         }));
         ui.gap(advanced, 8);
-        advanced.addView(ui.choice("Search limit", LIMITS, List.of(LIMITS).indexOf(mode), index -> {
+        advanced.addView(choice(compact, "Search limit", LIMITS, List.of(LIMITS).indexOf(mode), index -> {
             mode = LIMITS[index];
             preferences.edit().putString("mode", mode).apply();
             compare();
@@ -108,32 +140,29 @@ final class MoveAdvantageDialog implements AutoCloseable {
             preferences.edit().putBoolean("gains_only", enabled).apply(); compare();
         }));
         ui.gap(content, 10);
-        status = ui.text("", 14, MobileUi.FG, true);
-        content.addView(status);
-        results = ui.column();
-        content.addView(results);
-        preview = new StudioBoard(activity);
-        preview.maximumSide(260);
+        if (!compact) {
+            content.addView(status);
+            content.addView(results);
+        }
+        preview = new StudioBoard(context);
+        preview.maximumSide(compact ? 144 : 260);
         preview.setContentDescription("Move advantage score arrows");
         preview.setVisibility(android.view.View.GONE);
         content.addView(preview);
         engines = new LocalEngines();
         worker = new LatestWorkQueue("move-advantage");
-        dialog = new AlertDialog.Builder(activity).setTitle("Move advantage").setView(scroll)
-                .setNeutralButton("Engine library", (d, which) ->
-                        activity.startActivity(new Intent(activity, ModelsActivity.class)))
-                .setPositiveButton("Done", null).create();
-        dialog.setOnDismissListener(d -> release());
-        dialog.show();
-        position = board;
-        fen = board == null ? null : board.fen();
-        compare();
+    }
+
+    private View choice(boolean compact, String title, String[] values, int index,
+                        java.util.function.IntConsumer select) {
+        return compact ? ui.inlineChoice(title, values, index, select)
+                : ui.choice(title, values, index, select);
     }
 
     void update(ChessPosition board) {
-        if (dialog == null) return;
+        if (worker == null) return;
         String current = board == null ? null : board.fen();
-        if (java.util.Objects.equals(current, fen)) return;
+        if (java.util.Objects.equals(current, fen) && status.length() > 0) return;
         position = board;
         fen = current;
         compare();
@@ -155,23 +184,23 @@ final class MoveAdvantageDialog implements AutoCloseable {
         }
         String engine = scorer;
         String name = EngineCatalog.get(engine).name();
-        if (!EngineCatalog.ready(activity, engine)) {
+        if (!EngineCatalog.ready(context, engine)) {
             status.setText("Install " + name + " from the Engine library.");
             return;
         }
         status.setText("Comparing moves with " + name + "…");
         int moves = count;
-        PhoneSettings settings = new PhoneSettings(activity).snapshot();
+        PhoneSettings settings = new PhoneSettings(context).snapshot();
         PhoneSettings limits = settings.override(Map.of("engine", engine, "style", "Balanced",
                 "predict", false, "moves", 1, "mode", mode, "depth", depth,
-                "seconds", timeMs / 1000f, "threads", 1, "skill", 20));
+                "seconds", timeMs / 1000f, "threads", 1, "skill", 20, "maia_variation", false));
         LocalEngines session = engines;
         worker.submit(() -> {
             try {
-                PhoneEngine.Result baseline = session.recommend(activity, board, limits, () -> ticket == generation, null);
+                PhoneEngine.Result baseline = session.recommend(context, board, limits, () -> ticket == generation, null);
                 if (baseline.lines().isEmpty()) throw new IllegalStateException("Engine did not score this position.");
                 List<PhoneEngine.Line> lines = moves == 1 ? baseline.lines() :
-                        session.recommend(activity, board, limits.override(Map.of("moves", moves)),
+                        session.recommend(context, board, limits.override(Map.of("moves", moves)),
                                 () -> ticket == generation, null).lines();
                 PhoneEngine.Line current = baseline.lines().get(0);
                 Float expected = null;
@@ -179,19 +208,19 @@ final class MoveAdvantageDialog implements AutoCloseable {
                 if (EngineCatalog.get(engine).policy()) {
                     PhoneSettings evaluate = limits.override(Map.of("evaluator", engine, "evaluation_enabled", true));
                     if (ticket != generation) return;
-                    expected = session.evaluate(activity, board, evaluate).whiteShare();
+                    expected = session.evaluate(context, board, evaluate).whiteShare();
                     for (PhoneEngine.Line line : lines) {
                         if (ticket != generation) return;
                         ChessPosition child = board.play(line.move());
-                        if (!child.legal().isEmpty()) after.put(line.move(), session.evaluate(activity, child, evaluate).whiteShare());
+                        if (!child.legal().isEmpty()) after.put(line.move(), session.evaluate(context, child, evaluate).whiteShare());
                         else after.put(line.move(), child.inCheck(child.white) ? (child.white ? 0f : 1f) : .5f);
                     }
                 }
                 Float positionScore = expected;
-                activity.runOnUiThread(() -> display(ticket, name, board, current, lines, positionScore, after));
+                main.post(() -> display(ticket, name, board, current, lines, positionScore, after));
             } catch (CancellationException ignored) {
             } catch (Exception error) {
-                activity.runOnUiThread(() -> {
+                main.post(() -> {
                     if (ticket == generation) status.setText(name + " could not score this position.");
                 });
             }
@@ -232,7 +261,7 @@ final class MoveAdvantageDialog implements AutoCloseable {
     }
 
     private LinearLayout scoreRow(String move, String after, String change, int color, boolean heading) {
-        LinearLayout row = new LinearLayout(activity);
+        LinearLayout row = new LinearLayout(context);
         row.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8));
         if (!heading && results.getChildCount() % 2 == 1) row.setBackgroundColor(0xff272036);
         TextView first = ui.text(move, 14, heading ? MobileUi.MUTED : MobileUi.FG, true);
@@ -274,10 +303,15 @@ final class MoveAdvantageDialog implements AutoCloseable {
         engines.cancel();
         worker.close(engines::close);
         position = null;
-        dialog = null;
+        fen = null;
+        worker = null;
+        results = null;
+        preview = null;
+        status = null;
     }
 
     @Override public void close() {
         if (dialog != null) dialog.dismiss();
+        else unmount();
     }
 }

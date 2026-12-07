@@ -5,7 +5,7 @@ from urllib.request import Request, urlopen
 
 import chess
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel
 
@@ -104,6 +104,26 @@ def test_desktop_coach_follows_current_position_and_suggestions(qt, monkeypatch)
         QTest.mouseClick(second, Qt.MouseButton.LeftButton)
         assert previews() == ["e2e4"]
         coach_search.preferences["auto_preview"] = False
+        second.setChecked(True)
+        assert previews() == ["d2d4"]
+
+        # Losing sight of the source board must preserve guidance on the visible,
+        # last confirmed in-app board while preventing stale on-screen hints.
+        with QSignalBlocker(window.source):
+            window.source.setCurrentIndex(1)
+        window._monitoring = True
+        window._turn_known = window._position_locked = True
+        window._last_read = exact_read(board.fen(), chess.WHITE, "browser:test:0")
+        window._screen_confirmed = False
+        window.refresh_coach()
+        assert "Showing the last confirmed position." in coach_text()
+        assert previews() == ["d2d4"]
+        assert second.isChecked()
+        second.setChecked(False)
+        assert not previews()
+        with QSignalBlocker(window.source):
+            window.source.setCurrentIndex(0)
+        window._monitoring = False
 
 
         window.orientation.setCurrentIndex(2)  # Changing orientation stops the current app searches.

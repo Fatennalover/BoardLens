@@ -94,6 +94,23 @@ final class MobileUi {
     View arrow=new View(c){final android.graphics.Paint pen=new android.graphics.Paint(3);protected void onDraw(android.graphics.Canvas canvas){pen.setColor(FG);pen.setStrokeWidth(dp(2));pen.setStrokeCap(android.graphics.Paint.Cap.ROUND);pen.setStyle(android.graphics.Paint.Style.STROKE);android.graphics.Path path=new android.graphics.Path();path.moveTo(dp(4),dp(8));path.lineTo(dp(10),dp(14));path.lineTo(dp(16),dp(8));canvas.drawPath(path,pen);}};row.addView(arrow,new LinearLayout.LayoutParams(dp(20),dp(22)));row.setFocusable(true);row.setContentDescription(title+": "+items[at[0]]);
     row.setOnClickListener(v->new android.app.AlertDialog.Builder(c).setTitle(title).setSingleChoiceItems(items,at[0],(dialog,index)->{at[0]=index;value.setText(items[index]);row.setContentDescription(title+": "+items[index]);change.accept(index);dialog.dismiss();}).setNegativeButton("Cancel",null).show());col.addView(row);return col;
   }
+  View inlineChoice(String title, String[] items, int selected, java.util.function.IntConsumer change) {
+    LinearLayout group = column(), options = column();
+    options.setVisibility(View.GONE);
+    Button choice = button(title + " · " + items[Math.max(0, selected)], false,
+        () -> options.setVisibility(options.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
+    group.addView(choice);
+    group.addView(options);
+    for (int i = 0; i < items.length; i++) {
+      int index = i;
+      options.addView(button(items[i], false, () -> {
+        choice.setText(title + " · " + items[index]);
+        options.setVisibility(View.GONE);
+        change.accept(index);
+      }));
+    }
+    return group;
+  }
   static final class Stepper extends LinearLayout {
     private int value;private final int min,max;private final TextView label;private final java.util.function.IntConsumer changed;
     Stepper(MobileUi ui,int low,int high,int current,java.util.function.IntConsumer listener){this(ui,low,high,current,1,listener);}

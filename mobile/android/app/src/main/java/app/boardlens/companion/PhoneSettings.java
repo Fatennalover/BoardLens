@@ -111,6 +111,8 @@ final class PhoneSettings {
   }
 
   int rating() { return getInt("rating",1500); }
+  // Keep the stored key so existing Maia preferences carry over.
+  boolean humanVariation() { return getBoolean("maia_variation", false); }
 
   String backend() { return "On phone"; }
 

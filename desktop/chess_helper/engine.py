@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 import time
 import os
+from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import replace
 
@@ -10,8 +11,10 @@ import chess
 import chess.engine
 
 from .recommendation_styles import flounder_index,style_index
+from . import human_variation
 from .core import MAX_LOOKAHEAD_PLIES, SearchSettings, advantage, describe_move, move_insights, simple_move, data_dir
 
+MAIA_VARIATION_TOP_P = .95
 
 def engine_environment(path):
     env=dict(os.environ,HF_HOME=str(data_dir()/'maia3-cache'))
@@ -37,11 +40,14 @@ class EngineSession:
         self.engine=None
         self.path=None
         self.closed = False
+        self.maia_choices = OrderedDict()
 
     def get(self,path):
         if self.closed:
             raise chess.engine.EngineTerminatedError('Engine session closed')
         if self.engine is None or self.path!=path or self.engine.returncode.done():
+            if self.path != path:
+                self.maia_choices.clear()
             if self.engine:
                 self.engine.close()
             self.engine=chess.engine.SimpleEngine.popen_uci(path,timeout=90 if isinstance(path,list) else 15,
@@ -62,6 +68,14 @@ class EngineSession:
             return
         finally:
             self.lock.release()
+
+    def remember_maia_move(self, board, settings, move):
+        key = (settings.engine_id, settings.human_elo, board.root().fen(), tuple(board.move_stack))
+        selected = self.maia_choices.setdefault(key, move)
+        self.maia_choices.move_to_end(key)
+        if len(self.maia_choices) > 128:
+            self.maia_choices.popitem(last=False)
+        return selected
 
     def discard(self):
         engine, self.engine = self.engine, None
@@ -228,6 +242,11 @@ class EngineJob:
             if name in engine.options:
                 options[name] = value
         human=settings.engine_kind in ('maia3','maia2','maia1','neural','allie');tiny=settings.engine_kind.startswith('tiny');flounder=settings.engine_kind=='flounder'
+        vary = settings.maia_variation
+        sample_maia = (vary and settings.engine_kind in ('maia3', 'maia2')
+                       and {'Temperature', 'TopP'}.issubset(engine.options))
+        style = 'Balanced' if human else settings.style
+        style_ranked = not tiny and style not in ('Balanced', 'Maximum strength')
         limited=not human and settings.strength!='Full strength'
         if 'Skill Level' in engine.options:options['Skill Level']=settings.skill if settings.strength=='Skill level' else engine.options['Skill Level'].max
         if 'UCI_LimitStrength' in engine.options:options['UCI_LimitStrength']=settings.strength=='Elo rating'
@@ -240,8 +259,10 @@ class EngineJob:
             if not option.min<=settings.elo<=option.max:raise ValueError(f'This engine supports Elo {option.min}–{option.max}.')
             options['UCI_Elo']=settings.elo
         if human:
-            for name,value in (('Elo',settings.human_elo),('Temperature',0)):
+            for name,value in (('Elo',settings.human_elo),('Temperature',1 if sample_maia else 0)):
                 if name in engine.options:options[name]=value
+            if sample_maia:
+                options['TopP'] = MAIA_VARIATION_TOP_P
         if settings.engine_kind=='toby':
             for name,value in (('White Rating',settings.human_elo),('Black Rating',settings.human_elo),
                                ('Precision','Fast'),('Stockfish Threads',settings.threads)):
@@ -253,15 +274,18 @@ class EngineJob:
         if settings.engine_kind=='allie' and board.root().fen()!=chess.STARTING_FEN:
             raise ValueError('Allie needs the game history from the standard starting position.')
         started=time.monotonic()
-        count=min(board.legal_moves.count(),board.legal_moves.count() if flounder else max(settings.multipv,4 if limited else 8 if settings.style not in ('Balanced','Maximum strength') else 1))
+        desired = max(settings.multipv, 4 if limited else 8 if style_ranked else 1)
+        if vary and not sample_maia:
+            desired = max(desired, human_variation.CANDIDATES)
+        count=min(board.legal_moves.count(),board.legal_moves.count() if flounder else desired)
         count=min(count,engine.options['MultiPV'].max) if 'MultiPV' in engine.options else 1
         with engine.analysis(board, limit, multipv=count if 'MultiPV' in engine.options else None) as analysis:
             with self.lock:
                 self.analysis = analysis
                 if self.cancelled.is_set():
                     analysis.stop()
-            can_stream = (self.on_update and not limited and not human and not flounder
-                          and settings.style in ('Balanced', 'Maximum strength'))
+            can_stream = (self.on_update and not vary and not limited and not human and not flounder
+                          and style in ('Balanced', 'Maximum strength'))
             last_update = None
             for info in analysis:
                 if not can_stream or info.get('multipv', 1) != count or self.cancelled.is_set():
@@ -281,9 +305,18 @@ class EngineJob:
                 self.analysis = None
         if self.cancelled.is_set():
             return None
-        lines=[info for info in lines if info.get('pv')]
-        if tiny and selected and not lines:lines=[{'pv':[selected]}]
-        objective=summarize(board,lines[:1],engine.id.get('name','UCI engine'),allow_unscored=tiny)['lines'][0] if lines else None
+        lines=[info for info in lines if info.get('pv') and info['pv'][0] in board.legal_moves]
+        if (tiny or vary) and selected and selected in board.legal_moves and not lines:
+            lines=[{'pv':[selected]}]
+        allow_unscored = tiny or vary
+        objective=summarize(board,lines[:1],engine.id.get('name','UCI engine'),allow_unscored=allow_unscored)['lines'][0] if lines else None
+        if sample_maia:
+            if selected is None or selected not in board.legal_moves:
+                raise ValueError('Maia returned no legal sampled move.')
+            if self.session:
+                selected = self.session.remember_maia_move(board, settings, selected)
+            picked = next((info for info in lines if info['pv'][0] == selected), {'pv': [selected]})
+            lines = [picked] + [info for info in lines if info['pv'][0] != selected]
         # A limited engine's bestmove is its chosen recommendation. MultiPV is
         # still ordered by objective search score, so use bestmove explicitly.
         if limited and selected:
@@ -292,12 +325,23 @@ class EngineJob:
             lines=chosen+[info for info in lines if info not in chosen]
         if lines and flounder:
             index=flounder_index(board,lines,settings.human_elo);lines=[lines[index]]+lines[:index]+lines[index+1:];selected=lines[0]['pv'][0]
-        if lines and settings.style not in ('Balanced','Maximum strength') and not tiny:
-            index=style_index(board,lines,settings.style);lines=[lines[index]]+lines[:index]+lines[index+1:];selected=lines[0]['pv'][0]
-        result=summarize(board,lines[:settings.multipv],engine.id.get("name","UCI engine"),allow_unscored=tiny)
+        if lines and style_ranked:
+            index=style_index(board,lines,style);lines=[lines[index]]+lines[:index]+lines[index+1:];selected=lines[0]['pv'][0]
+        if vary and lines:
+            if not sample_maia:
+                # Preserve a custom engine's own choice when it differs from PV #1.
+                if settings.engine_kind == 'custom' and not (limited or style_ranked) and selected and selected in board.legal_moves:
+                    preferred = next((info for info in lines if info['pv'][0] == selected), {'pv': [selected]})
+                    lines = [preferred] + [info for info in lines if info['pv'][0] != selected]
+                chosen = human_variation.choose(board, lines, settings.engine_id, settings.human_elo, policy=human)
+                selected = chosen['pv'][0]
+                lines = [chosen] + [info for info in lines if info['pv'][0] != selected]
+            # Each decision in Look ahead goes through the same move chooser.
+            lines = [dict(info, pv=info['pv'][:1]) for info in lines]
+        result=summarize(board,lines[:settings.multipv],engine.id.get("name","UCI engine"),allow_unscored=allow_unscored)
         if objective:result['evaluation']=objective
         result['chosen_move']=selected.uci() if selected else ''
-        result['recommendation_type']='human prediction' if human else 'strength-limited choice' if limited else 'Flounder sampled recommendation' if flounder else 'native bot recommendation' if tiny else 'style-ranked recommendation' if settings.style not in ('Balanced','Maximum strength') else 'best moves'
+        result['recommendation_type']='Maia sampled move' if sample_maia else 'Human variation' if vary else 'human prediction' if human else 'strength-limited choice' if limited else 'Flounder sampled recommendation' if flounder else 'native bot recommendation' if tiny else 'style-ranked recommendation' if style_ranked else 'best moves'
         if settings.engine_kind in ('neural','allie'):
             result['evaluation_kind']='model expected score'
             for line in [*result['lines'],result.get('evaluation',{})]:
@@ -310,7 +354,7 @@ class EngineJob:
                 line['advantage']='Maia human-game outcome estimate'
             if 'evaluation' in result:result['evaluation']['advantage']='Maia human-game outcome estimate'
         else:result['evaluation_kind']='not supplied by this bot' if tiny else 'engine search evaluation'
-        result['configuration']={'kind':settings.engine_kind,'strength':settings.strength,'skill':settings.skill,'elo':settings.elo,'human_elo':settings.human_elo,'style':settings.style,'engine_id':settings.engine_id}
+        result['configuration']={'kind':settings.engine_kind,'strength':settings.strength,'skill':settings.skill,'elo':settings.elo,'human_elo':settings.human_elo,'style':style,'engine_id':settings.engine_id}
         result['elapsed']=time.monotonic()-started
         result['limits']={'mode':settings.mode,'seconds':settings.seconds,'depth':settings.depth,
                           'threads':settings.threads,'multipv':settings.multipv,'hash_mb':settings.hash_mb,'effective_seconds':limit.time,'effective_depth':limit.depth}

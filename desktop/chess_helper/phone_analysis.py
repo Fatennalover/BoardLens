@@ -35,9 +35,11 @@ class PhoneAnalysis(QObject):
         prediction_plies=number('prediction_plies',3,1,MAX_LOOKAHEAD_PLIES,True);prediction_seconds=number('prediction_seconds',3.,.1,60)
         predict=payload.get('predict',True)
         if not isinstance(predict,bool):raise ValueError('Invalid prediction toggle.')
-        settings=SearchSettings(seconds=seconds,depth=depth,mode='Time' if chosen.kind=='tiny' else mode,multipv=1 if chosen.kind=='tiny' else count,threads=threads,hash_mb=64,skill=skill,strength='Skill level' if chosen.kind=='stockfish' and skill<20 else 'Full strength',engine_kind=chosen.identity if chosen.kind=='tiny' else chosen.kind,engine_id=chosen.identity,human_elo=rating,predict_continuations=predict,prediction_plies=prediction_plies,prediction_seconds=prediction_seconds)
+        variation=payload.get('maia_variation',False)
+        if not isinstance(variation,bool):raise ValueError('Invalid Human variation setting.')
+        settings=SearchSettings(seconds=seconds,depth=depth,mode='Time' if chosen.kind=='tiny' else mode,multipv=1 if chosen.kind=='tiny' else count,threads=threads,hash_mb=64,skill=skill,strength='Skill level' if chosen.kind=='stockfish' and skill<20 else 'Full strength',engine_kind=chosen.identity if chosen.kind=='tiny' else chosen.kind,engine_id=chosen.identity,human_elo=rating,predict_continuations=predict,prediction_plies=prediction_plies,prediction_seconds=prediction_seconds,maia_variation=variation)
         self.cancel();token=self.generation;self.state={'request_id':request,'fen':board.fen(),'status':'thinking','recommendation':None,'evaluation':None,'error':'','recommendation_done':False,'evaluation_done':False}
-        profiles=[('recommendation',path,settings),('evaluation',eval_path,replace(settings,engine_kind='stockfish' if evaluator.kind=='flounder' else evaluator.kind,engine_id=evaluator.identity,seconds=.3,depth=18,multipv=1,threads=1,strength='Full strength',mode='Time + depth',predict_continuations=False))]
+        profiles=[('recommendation',path,settings),('evaluation',eval_path,replace(settings,engine_kind='stockfish' if evaluator.kind=='flounder' else evaluator.kind,engine_id=evaluator.identity,seconds=.3,depth=18,multipv=1,threads=1,strength='Full strength',mode='Time + depth',predict_continuations=False,maia_variation=False))]
         for slot,(kind,command,limits) in enumerate(profiles):
             job=EngineJob();job.session=self.sessions[slot];self.jobs.append(job)
             if kind=='recommendation':job.on_update=lambda result,token=token:self.completed.emit(token,'recommendation',deepcopy(result),'',False)

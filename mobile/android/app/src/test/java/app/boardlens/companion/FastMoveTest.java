@@ -40,12 +40,12 @@ public class FastMoveTest {
  }
  @Test public void checkmateCancelsArrowsAndReportsGameOver()throws Exception{
   var c=Robolectric.buildService(ScreenService.class).create();ScreenService service=c.get();PhoneSettings prefs=new PhoneSettings(service);prefs.p.edit().clear().apply();
-  set(service,"settings",prefs);set(service,"overlay",new ArrowOverlay(service));set(service,"lastArrows",List.of("e2e4"));ScreenService.running=true;
+  set(service,"settings",prefs);set(service,"overlay",new ArrowOverlay(service));set(service,"recommendation",new PhoneEngine.Result((new ChessPosition(ChessPosition.START_FEN)).fen(),"fixture",List.of(new PhoneEngine.Line("e2e4",0,null,1,List.of("e2e4")))));ScreenService.running=true;
   try{
    ChessPosition mate=new ChessPosition("7k/6Q1/6K1/8/8/8/8/8 b - - 0 1");set(service,"position",mate);
    Method analyze=ScreenService.class.getDeclaredMethod("analyze",ChessPosition.class,Rect.class,boolean.class);analyze.setAccessible(true);analyze.invoke(service,mate,new Rect(0,100,400,500),true);
    assertEquals("Game over · Checkmate",ScreenService.status);
-   Field arrows=ScreenService.class.getDeclaredField("lastArrows");arrows.setAccessible(true);assertEquals(List.of(),arrows.get(service));
+   Field arrows=ScreenService.class.getDeclaredField("recommendation");arrows.setAccessible(true);assertNull(arrows.get(service));
   }finally{c.destroy();Shadows.shadowOf(Looper.getMainLooper()).idle();}
  }
  @Test public void staleRootWithCurrentTokenCannotReplaceNewBoardArrows()throws Exception{
@@ -57,7 +57,7 @@ public class FastMoveTest {
   try{
    Method publish=ScreenService.class.getDeclaredMethod("publishMoves",PhoneEngine.Result.class,ChessPosition.class,Rect.class,boolean.class,long.class,boolean.class);publish.setAccessible(true);
    publish.invoke(service,new PhoneEngine.Result(old.fen(),"late",List.of(new PhoneEngine.Line("d2d4",0,null,1,List.of("d2d4")))),old,new Rect(0,100,400,500),true,0L,true);
-   Field arrows=ScreenService.class.getDeclaredField("lastArrows");arrows.setAccessible(true);assertEquals(List.of(),arrows.get(service));
+   Field arrows=ScreenService.class.getDeclaredField("recommendation");arrows.setAccessible(true);assertNull(arrows.get(service));
   }finally{c.destroy();Shadows.shadowOf(Looper.getMainLooper()).idle();}
  }
 }

@@ -175,6 +175,14 @@ public final class PracticeActivity extends Activity {
         render();
         if (enabled && auto) suggest();
       }));
+      page.addView(ui.toggle("Human variation", "Allow occasional alternatives suited to the position",
+          settings.humanVariation(), enabled -> {
+            settings.p.edit().putBoolean("maia_variation", enabled).apply();
+            cancel();
+            suggestion = null;
+            render();
+            if (auto) suggest();
+          }));
       undo = ui.button("Undo", false, () -> { if (played.undo()) positionChanged(); });
       playBest = ui.button("Play best move", false, () -> {
         if (suggestion != null && !suggestion.lines().isEmpty()) play(suggestion.lines().get(0).move());
@@ -253,10 +261,16 @@ public final class PracticeActivity extends Activity {
       if (!reviewing) practiceShare = share;
       displayed = (best.cp() == null && best.mate() == null ? provider : evaluated.text())
           + "\n" + board.simple(best.move()) + " · " + board.notation(best.move());
-      if (reviewing && !best.pv().isEmpty()) displayed += "\nEngine line · " + continuationText(board, best.pv());
-      int arrowsToShow = Math.min(reviewing ? 1 : settings.moves(), lines.size());
-      for (int rank = 0; rank < arrowsToShow; rank++) {
-        arrows.add(new StudioBoard.Arrow(lines.get(rank).move(), Color.parseColor(settings.arrowColor(rank))));
+      if (reviewing) {
+        if (!best.pv().isEmpty()) displayed += "\nEngine line · " + continuationText(board, best.pv());
+        arrows.add(new StudioBoard.Arrow(best.move(), Color.parseColor(settings.mainColor())));
+      } else {
+        for (var arrow : PhoneMoveHints.arrows(board, chosen, settings, whiteBottom)) {
+          int label = ArrowOverlay.predictionLabel(arrow.ply(), settings.numberOnlyMyMoves(),
+              board.white == whiteBottom);
+          arrows.add(new StudioBoard.Arrow(arrow.move(), arrow.color(),
+              label > 0 ? Integer.toString(label) : null, arrow.ply() > 1));
+        }
       }
     }
     if (reviewing) {
@@ -264,7 +278,7 @@ public final class PracticeActivity extends Activity {
       if (recorded != null && (lines.isEmpty() || !recorded.equals(lines.get(0).move()))) {
         arrows.add(new StudioBoard.Arrow(recorded, MobileUi.ACCENT));
       }
-    } else for (ArrowEngines.ColoredMove move : extraEngines.arrows(settings)) {
+    } else if (!settings.onlyMine() || board.white == whiteBottom) for (ArrowEngines.ColoredMove move : extraEngines.arrows(settings)) {
       arrows.add(new StudioBoard.Arrow(move.move(), move.color()));
     }
     boardView.hints(reviewing ? -1 : selectedSquare, settings.arrows() ? arrows : List.of());
@@ -290,6 +304,7 @@ public final class PracticeActivity extends Activity {
     } else {
       undo.setEnabled(played.size() > 1);
       playBest.setEnabled(result.isEmpty() && !lines.isEmpty());
+      playBest.setText(settings.humanVariation() ? "Play suggestion" : "Play best move");
     }
   }
 
@@ -503,7 +518,8 @@ public final class PracticeActivity extends Activity {
   private void reviewSearch(boolean simulate) {
     if (!engineReady()) return;
     String name = EngineCatalog.get(engineId).name();
-    PhoneSettings limits = settings.override(Map.of("engine", engineId, "moves", 1, "predict", false));
+    PhoneSettings limits = settings.override(Map.of("engine", engineId, "moves", 1, "predict", false,
+        "maia_variation", false));
     List<ChessPosition> positions = new ArrayList<>();
     if (simulate) {
       ChessPosition start = position();

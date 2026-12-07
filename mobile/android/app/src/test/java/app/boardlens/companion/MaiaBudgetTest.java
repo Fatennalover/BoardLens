@@ -21,16 +21,19 @@ public class MaiaBudgetTest {
     String models=System.getenv("BOARDLENS_MAIA_TEST_MODELS");Assume.assumeTrue(models!=null);var app=RuntimeEnvironment.getApplication();Path target=PhoneModels.file(app,"maia3-5m").toPath();Files.deleteIfExists(target);Files.createLink(target,Path.of(models,"maia3-5m.onnx"));
     app.getSharedPreferences("phone-model-files",0).edit().putString("maia3-5m",PhoneModels.entry(app,"maia3-5m").getString("sha256")).commit();
   }
-  @Test public void timeBudgetStopsExtraPassesButAlwaysPublishesFirstMoveAndReusesPredictions()throws Exception{
+  @Test public void replyBudgetStartsAfterTheRootAndReusesPredictions()throws Exception{
     install();var app=RuntimeEnvironment.getApplication();PhoneSettings settings=new PhoneSettings(app,"maia-budget");settings.p.edit().clear().putString("engine","maia3-5m").putInt("moves",1).putFloat("seconds",.05f).putFloat("prediction_seconds",30f).apply();
     AtomicLong clock=new AtomicLong();AtomicBoolean firstPublished=new AtomicBoolean();
     try(LocalEngines engines=new LocalEngines(clock::get)){
       engines.prepare(app,settings,false);MaiaLocal model=(MaiaLocal)get(engines,"maia");assertNotNull(get(model,"session"));assertEquals(0L,get(model,"inferenceCount"));
-      PhoneEngine.Result root=engines.recommend(app,board,settings,()->true,(r,complete)->{if(complete){firstPublished.set(true);clock.set(1_000_000_000L);}});
-      assertTrue(firstPublished.get());assertEquals(1,root.lines().get(0).pv().size());assertEquals(1L,get(model,"inferenceCount"));
-      settings.p.edit().putFloat("seconds",3f).apply();clock.set(0);
-      PhoneEngine.Result full=engines.recommend(app,board,settings,()->true,(r,complete)->clock.addAndGet(100_000_000L));
-      assertEquals(3,full.lines().get(0).pv().size());assertEquals(3L,get(model,"inferenceCount"));
+      PhoneEngine.Result full=engines.recommend(app,board,settings,()->true,(r,complete)->{
+        if(complete && firstPublished.compareAndSet(false,true)){
+          assertEquals(1,r.lines().get(0).pv().size());
+          clock.set(1_000_000_000L);
+        }
+      });
+      assertTrue(firstPublished.get());assertEquals(3,full.lines().get(0).pv().size());
+      assertEquals(3L,get(model,"inferenceCount"));
       settings.p.edit().putBoolean("predict",false).apply();ChessPosition actual=board.play(full.lines().get(0).move());
       PhoneEngine.Result next=engines.recommend(app,actual,settings,()->true,null);
       assertEquals(full.lines().get(0).pv().get(1),next.lines().get(0).move());assertEquals("Actual predicted board reuses its completed inference",3L,get(model,"inferenceCount"));
@@ -44,5 +47,28 @@ public class MaiaBudgetTest {
       assertEquals(64,((Map<?,?>)get(model,"cache")).size());assertEquals(70L,get(model,"inferenceCount"));
     }finally{model.close();}
     assertEquals(0,((Map<?,?>)get(model,"cache")).size());assertNull(get(model,"session"));
+  }
+
+  @Test public void humanVariationFeedsTheSameSampleIntoLookAheadAndTheNextPosition()throws Exception {
+    install();
+    var app = RuntimeEnvironment.getApplication();
+    var settings = new PhoneSettings(app, "maia-variation-fixture");
+    settings.p.edit().clear().putString("engine", "maia3-5m").putBoolean("maia_variation", true)
+        .putInt("prediction_plies", 4).putFloat("prediction_seconds", 30f).commit();
+    try (LocalEngines engines = new LocalEngines()) {
+      var result = engines.recommend(app, board, settings, () -> true, null);
+      var variation = result.lines().get(0).pv();
+      assertEquals(4, variation.size());
+      ChessPosition position = board;
+      for (String move : variation) {
+        assertTrue(position.legal().contains(move));
+        position = position.play(move);
+      }
+      settings.p.edit().putBoolean("predict", false).commit();
+      var root = engines.recommend(app, board, settings, () -> true, null);
+      var next = engines.recommend(app, board.play(variation.get(0)), settings, () -> true, null);
+      assertEquals(variation.get(0), root.lines().get(0).move());
+      assertEquals(variation.get(1), next.lines().get(0).move());
+    }
   }
 }

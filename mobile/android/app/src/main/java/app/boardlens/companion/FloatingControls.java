@@ -30,8 +30,10 @@ import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 import static app.boardlens.companion.FloatingControlLayout.Box;
 
@@ -48,6 +50,7 @@ final class FloatingControls {
   private static final int ALERT = 0xfff9b5c3;
   private static final int BUBBLE_DP = 52;
   private enum Glyph { MINIMIZE, CLOSE, RESIZE }
+  enum Analysis { COACH, ADVANTAGE }
   interface Actions {
     void scan();
     void stop();
@@ -68,6 +71,11 @@ final class FloatingControls {
   private ScrollView scroll;
   private final Button[] tabs = new Button[3];
   private int selectedTab;
+  private Analysis selectedAnalysis;
+  private ChessPosition analysisPosition;
+  private boolean analysisWhiteBottom = true;
+  private CoachPanel coach;
+  private MoveAdvantageDialog advantage;
   private TextView obstruction;
   private Box safe, geometry, board;
   private volatile Box visibleBounds;
@@ -147,6 +155,24 @@ final class FloatingControls {
     if (permittedToShow && canShow()) display(true);
   }
 
+  void open(Analysis analysis) {
+    selectedTab = 0;
+    selectedAnalysis = analysis;
+    open();
+  }
+
+  void setAnalysisPosition(ChessPosition position, boolean whiteBottom) {
+    analysisPosition = position;
+    analysisWhiteBottom = whiteBottom;
+    if (coach != null) coach.update(position, whiteBottom);
+    if (advantage != null) advantage.update(position);
+  }
+
+  void dispose() {
+    show(false);
+    if (coach != null) coach.close();
+  }
+
   void close() {
     expanded = false;
     settings.p.edit().putBoolean(visibilityKey, false).apply();
@@ -159,9 +185,11 @@ final class FloatingControls {
   }
 
   void setBoard(Rect rect) {
-    board = rect == null ? null : new Box(rect.left, rect.top, rect.right, rect.bottom);
-    if (attached && !expanded && board != null && geometry.overlaps(board)) {
-      place(FloatingControlLayout.dock(safe, geometry, board, ui.dp(8)));
+    Box next = rect == null ? null : new Box(rect.left, rect.top, rect.right, rect.bottom);
+    if (Objects.equals(next, board)) return;
+    board = next;
+    if (attached && board != null && geometry.overlaps(board)) {
+      place(dock(geometry));
     }
     updateObstruction();
   }
@@ -172,6 +200,7 @@ final class FloatingControls {
   }
 
   private void detach() {
+    unmountAnalysis();
     if (attached) {
       if (host != null) host.removeView(root);
       else {
@@ -184,6 +213,7 @@ final class FloatingControls {
   }
 
   private void display(boolean open) {
+    unmountAnalysis();
     expanded = open;
     safe = availableSpace();
     int width = ui.dp(open ? widthDp : BUBBLE_DP);
@@ -206,8 +236,12 @@ final class FloatingControls {
       root.addView(bubble, new LinearLayout.LayoutParams(-1, -1));
       gesture(bubble, false);
     }
-    place(open ? FloatingControlLayout.dockPanel(safe, desired, board, ui.dp(8), ui.dp(230))
-        : FloatingControlLayout.dock(safe, desired, board, ui.dp(8)));
+    place(dock(desired));
+  }
+
+  private Box dock(Box desired) {
+    return expanded ? FloatingControlLayout.dockPanel(safe, desired, board, ui.dp(8), ui.dp(176))
+        : FloatingControlLayout.dock(safe, desired, board, ui.dp(8));
   }
 
   private void place(Box box) {
@@ -297,7 +331,9 @@ final class FloatingControls {
     scroll = new ScrollView(context);
     scroll.setClipToPadding(false);
     root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+    Analysis analysis = selectedAnalysis;
     selectTab(selectedTab);
+    if (analysis != null) showAnalysis(analysis);
 
     View rule = new View(context);
     rule.setBackgroundColor(BORDER);
@@ -330,6 +366,8 @@ final class FloatingControls {
   }
 
   private void selectTab(int tab) {
+    unmountAnalysis();
+    selectedAnalysis = null;
     selectedTab = tab;
     for (int i = 0; i < tabs.length; i++) {
       boolean selected = i == tab;
@@ -420,7 +458,8 @@ final class FloatingControls {
 
   private void updateObstruction() {
     if (obstruction != null)
-      obstruction.setVisibility(board != null && geometry.overlaps(board) ? View.VISIBLE : View.GONE);
+      obstruction.setVisibility(host == null && board != null && geometry.overlaps(board)
+          ? View.VISIBLE : View.GONE);
   }
 
   private void gesture(View handle, boolean resizing) {
@@ -517,10 +556,94 @@ final class FloatingControls {
 
   private void showQuick() {
     LinearLayout page = page(null);
+    LinearLayout analysis = row();
+    analysis.addView(textButton("Coach", ACCENT, () -> showAnalysis(Analysis.COACH)),
+        new LinearLayout.LayoutParams(0, ui.dp(44), 1));
+    analysis.addView(textButton("Move advantage", ACCENT, () -> showAnalysis(Analysis.ADVANTAGE)),
+        new LinearLayout.LayoutParams(0, ui.dp(44), 1.35f));
+    page.addView(analysis);
     button(page, "Arrow engines", () -> showArrowEngines(this::showQuick));
     toggle(page, "Screen arrows", PhoneSettings.SCREEN_ARROWS, true);
     toggle(page, "Evaluation bar", "screen_evaluation", true);
     toggle(page, "Only my color", "onlyMine", false);
+  }
+
+  private void unmountAnalysis() {
+    if (coach != null) coach.unmount();
+    if (advantage != null) advantage.unmount();
+  }
+
+  private void showAnalysis(Analysis analysis) {
+    unmountAnalysis();
+    selectedAnalysis = analysis;
+    LinearLayout page = page(() -> selectTab(0));
+    if (analysis == Analysis.COACH) {
+      if (coach == null) coach = new CoachPanel(context, ui);
+      button(page, "Coach settings", this::showCoachOptions);
+      coach.mount(page, analysisPosition, analysisWhiteBottom);
+    } else {
+      if (advantage == null) advantage = new MoveAdvantageDialog(context);
+      advantage.mount(page, analysisPosition);
+    }
+  }
+
+  private void showCoachOptions() {
+    coach.unmount();
+    LinearLayout page = page(() -> showAnalysis(Analysis.COACH));
+    PhoneSettings prefs = coach.optionsSettings();
+    List<EngineCatalog.Entry> installed = new ArrayList<>();
+    for (var entry : EngineCatalog.ALL) {
+      if (EngineCatalog.ready(context, entry.id())) installed.add(entry);
+    }
+    if (!installed.isEmpty()) {
+      String[] names = installed.stream().map(EngineCatalog.Entry::name).toArray(String[]::new);
+      int current = installed.indexOf(EngineCatalog.get(prefs.engine()));
+      page.addView(ui.inlineChoice("Engine", names, current,
+          index -> prefs.p.edit().putString("engine", installed.get(index).id()).apply()));
+    }
+    String[] modes = {"Time", "Depth", "Time + depth"};
+    String[] styles = {"Balanced", "Aggressive", "Defensive", "Human-like"};
+    page.addView(ui.inlineChoice("Search limit", modes, Arrays.asList(modes).indexOf(prefs.mode()),
+        index -> prefs.p.edit().putString("mode", modes[index]).apply()));
+    page.addView(ui.inlineChoice("Playing style", styles, Arrays.asList(styles).indexOf(prefs.style()),
+        index -> prefs.p.edit().putString("style", styles[index]).apply()));
+    stepper(page, "Think time (ms)", 50, 30000, Math.round(prefs.seconds() * 1000), 50,
+        value -> prefs.p.edit().putFloat("seconds", value / 1000f).apply());
+    stepper(page, "Depth", 1, 40, prefs.depth(), 1,
+        value -> prefs.p.edit().putInt("depth", value).apply());
+    stepper(page, "Suggestions", 1, 5, prefs.p.getInt("moves", 3), 1,
+        value -> prefs.p.edit().putInt("moves", value).apply());
+    stepper(page, "Look ahead (plies)", 1, PhoneSettings.MAX_LOOKAHEAD_PLIES,
+        prefs.p.getInt("prediction_plies", 2), 1,
+        value -> prefs.p.edit().putInt("prediction_plies", value).apply());
+    stepper(page, "Reply budget (ms)", 100, 60000,
+        Math.round(prefs.p.getFloat("prediction_seconds", .55f) * 1000), 50,
+        value -> prefs.p.edit().putFloat("prediction_seconds", value / 1000f).apply());
+    stepper(page, "Stockfish skill", 0, 20, prefs.skill(), 1,
+        value -> prefs.p.edit().putInt("skill", value).apply());
+    stepper(page, "Human model rating", 600, 2600, prefs.rating(), 50,
+        value -> prefs.p.edit().putInt("rating", value).apply());
+    stepper(page, "CPU threads", 1, 8, prefs.threads(), 1,
+        value -> prefs.p.edit().putInt("threads", value).apply());
+    page.addView(ui.toggle("Show opponent replies", "", prefs.p.getBoolean("show_reply", true),
+        value -> prefs.p.edit().putBoolean("show_reply", value).apply()));
+    page.addView(ui.toggle("Show Coach evaluation", "", prefs.p.getBoolean("show_evaluation", true),
+        value -> prefs.p.edit().putBoolean("show_evaluation", value).apply()));
+    button(page, "Move arrow color", () -> coachColor(prefs, "move_color", "#eab1ff"));
+    button(page, "Reply arrow color", () -> coachColor(prefs, "reply_color", "#76e3dc"));
+  }
+
+  private void stepper(LinearLayout page, String label, int min, int max, int value, int step,
+                           java.util.function.IntConsumer changed) {
+    page.addView(ui.text(label, 14, MobileUi.MUTED, false));
+    page.addView(new MobileUi.Stepper(ui, min, max, value, step, changed));
+  }
+
+  private void coachColor(PhoneSettings prefs, String key, String fallback) {
+    ArrowColorPicker.add(ui, page(this::showCoachOptions), prefs.p.getString(key, fallback), value -> {
+      prefs.p.edit().putString(key, value).apply();
+      showCoachOptions();
+    });
   }
 
   private void showEngines() {
@@ -533,9 +656,10 @@ final class FloatingControls {
       if (!settings.mode().equals("Time"))
         number(page, "Depth", "depth", settings.depth(), 1, 60, 1);
     }
-    if (move.policy() || move.tiny() || !settings.mode().equals("Depth"))
+    if (!move.policy() && (move.tiny() || !settings.mode().equals("Depth")))
       time(page, "Move time", "seconds", settings.seconds(), .05f);
     if (move.policy() || move.id().equals("flounder")) number(page, "Target Elo", "rating", settings.rating(), 600, 2600, 50);
+    toggle(page, "Human variation", "maia_variation", false);
     if (move.id().equals("stockfish")) number(page, "Stockfish skill", "skill", settings.skill(), 0, 20, 1);
     if (move.kind().equals("stockfish"))
       picker(page, "Playing style", "style", settings.style(),
@@ -567,13 +691,14 @@ final class FloatingControls {
     toggle(page, "Predict replies", "predict", true, this::showBoardOptions);
     if (settings.predict()) {
       number(page, "Lookahead (plies)", "prediction_plies", settings.predictionPlies(), 1, PhoneSettings.MAX_LOOKAHEAD_PLIES, 1);
-      if (host == null) toggle(page, "Number only my moves", "lookahead_my_numbers", false);
+      toggle(page, "Number only my moves", "lookahead_my_numbers", false);
+      stepper(page, "Reply budget (ms)", 100, 60000,
+          Math.round(settings.predictionSeconds() * 1000), 100,
+          value -> settings.p.edit().putFloat("prediction_seconds", value / 1000f).apply());
     }
     toggle(page, "Show moves while thinking", "early", true);
-    if (host == null) {
-      toggle(page, "Steady arrows", "steady", true);
-      toggle(page, "Lock moves", "lock_move", false);
-    }
+    toggle(page, "Steady arrows", "steady", true);
+    toggle(page, "Lock moves", "lock_move", false);
   }
 
   private void engine(LinearLayout page, String title, boolean evaluation) {

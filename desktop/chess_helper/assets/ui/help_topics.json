@@ -296,17 +296,19 @@
     "summary": "Maia-2 and Maia-3 predict human choices at a target rating. They do not use Stockfish search depth or time limits.",
     "questions": [
       "Why are depth and time disabled for Maia?",
-      "What does Maya rating mean?",
+      "What does Maia rating mean?",
+      "Can Maia sometimes play a mistake?",
       "How do I download Maia without reinstalling?"
     ],
     "steps": [
       "Download the chosen Maia entry in Engine library.",
       "Select it manually and set Human target rating.",
-      "Request suggestions normally."
+      "Enable Human variation in Engine settings to allow occasional alternatives."
     ],
-    "details": "No separate reinstall button is needed. Its scores are human-game outcome estimates, not objective Stockfish evaluations or guaranteed playing Elo. Maia-2 uses Rapid rating bins; models need their optional runtime and weights.",
+    "details": "Human variation is available for all engines. Maia-2 and Maia-3 sample from their move probabilities at the selected rating. Other engines use their ranked or scored moves. For an engine that supplies a single move, BoardLens checks legal alternatives for immediate tactical losses. Look ahead applies the same setting on each turn. Maia-2 uses Rapid rating bins, and Maia scores estimate human-game outcomes.",
     "controls": [
-      "human_elo"
+      "human_elo",
+      "maia_variation"
     ],
     "aliases": [
       "maia disabled settings",
@@ -939,11 +941,11 @@
   {
     "id": "predicted-continuation",
     "category": "Engines",
-    "title": "Predict the next two moves",
-    "summary": "Predict opponent and my next move adds a reply and your following move for every engine.",
-    "details": "The first recommendation is shown as soon as the provider returns it. Single-move models then analyze the next two positions with the same engine. These are predictions, not guaranteed play. Each extra search uses the selected search budget. Turning this off saves work. Non-streaming models must finish their first inference before there is a result.",
+    "title": "Look ahead length and reply time",
+    "summary": "Set the maximum number of moves in the predicted line. A move by either side counts as one.",
+    "details": "The first recommendation appears when the engine returns it. Look ahead uses that same engine for the rest of the line. It can stop early at the reply time limit or at the end of the game.",
     "steps": [
-      "Open Look ahead in the Board toolbar to set the predicted line length and Reply time for the extra moves. The first move counts toward the line length.",
+      "Open Look ahead in the Board toolbar. A length of 4 shows a suggested move followed by an opponent reply, your next move, and one more opponent reply.",
       "Enable Show moves while thinking to show the first result before the continuation finishes.",
       "Steady arrows keeps the display calm while calculation continues."
     ],

@@ -196,7 +196,7 @@ class MainWindow(QMainWindow):
     def bind_autosave(self):
         self.autosave_timer=QTimer(self);self.autosave_timer.setSingleShot(True);self.autosave_timer.setInterval(500)
         self.autosave_timer.timeout.connect(lambda:self.save(quiet=True))
-        names=('seconds','depth','multipv','threads','hash_mb','arrow_count','engine_skill','engine_elo','human_elo','phone_port','source','monitor','mode','orientation','turn','engine_kind','playing_style','strength_mode','compare_a','compare_b','compare_c','screen_eval_enabled','browser_eval_enabled','overlay_enabled','arrow_labels','show_white','show_black','show_reply','rank_best','rank_second','rank_others','only_my_color','early_suggestions','global_keys','stick_to_move','steady_arrows','always_top','phone_auto','browser_reader_button','native_reader_button','dashed_reply','threats_enabled','threat_attacks','threat_mates','lock_target','eval_engine','eval_seconds','eval_depth','eval_human_elo','predict_continuations','prediction_plies','prediction_seconds')
+        names=('seconds','depth','multipv','threads','hash_mb','arrow_count','engine_skill','engine_elo','human_elo','phone_port','source','monitor','mode','orientation','turn','engine_kind','playing_style','strength_mode','compare_a','compare_b','compare_c','screen_eval_enabled','browser_eval_enabled','overlay_enabled','arrow_labels','show_white','show_black','show_reply','rank_best','rank_second','rank_others','only_my_color','early_suggestions','global_keys','stick_to_move','steady_arrows','always_top','phone_auto','browser_reader_button','native_reader_button','dashed_reply','threats_enabled','threat_attacks','threat_mates','lock_target','eval_engine','eval_seconds','eval_depth','eval_human_elo','maia_variation','predict_continuations','prediction_plies','prediction_seconds')
         for name in names:
             field=getattr(self,name)
             signal=field.valueChanged if isinstance(field,(QSpinBox,QDoubleSpinBox)) else field.currentIndexChanged if isinstance(field,QComboBox) else field.toggled
@@ -567,6 +567,7 @@ class MainWindow(QMainWindow):
             self._lost_frames+=1
             self._screen_confirmed = False
             self.move_advantage.refresh()
+            self.refresh_coach()
             self._pending_screen_move=None
             self._overlay_grace_until=0.
             self.overlay.hide();self.screen_eval.hide()
@@ -1014,6 +1015,10 @@ class MainWindow(QMainWindow):
         strength.addRow("Stockfish Elo",self.engine_elo)
         self.human_elo=QSpinBox();self.human_elo.setRange(600,2600);self.human_elo.setValue(1500)
         strength.addRow("Human target rating",self.human_elo)
+        self.maia_variation = QCheckBox("Human variation")
+        self.maia_variation.setToolTip("Allow occasional alternatives suited to the position. Maia-2 and Maia-3 use the target rating.")
+        self.maia_variation.toggled.connect(self.engine_configuration_changed)
+        strength.addRow(self.maia_variation)
         self.playing_style=QComboBox();self.playing_style.addItems(["Balanced","Aggressive","Defensive","Human-like","Maximum strength"])
         self.playing_style.setToolTip("Balanced keeps the engine's native choice. Other supported styles rerank close candidates; these are not guaranteed playing personalities. Tiny bots keep their coded style.")
         strength.addRow("Playing style",self.playing_style);eng.addLayout(strength)
@@ -1282,7 +1287,7 @@ class MainWindow(QMainWindow):
         self.lookahead_count.setSuffix(" moves")
         self.lookahead_count.setSpecialValueText("Off")
         self.lookahead_count.setKeyboardTracking(False)
-        self.lookahead_count.setToolTip("Number of moves in the predicted line, including the suggested move.")
+        self.lookahead_count.setToolTip("Maximum moves in the predicted line. Each move by either side counts as one.")
         lookahead.addRow("Predicted line length", self.lookahead_count)
         color = QColor(self.settings.get("lookahead_arrow_color", "#c7a5ff"))
         self.lookahead_color = ArrowColorButton(color.name() if color.isValid() else "#c7a5ff", "Look Ahead arrow color")
@@ -1648,8 +1653,10 @@ class MainWindow(QMainWindow):
             if search.key is not None:
                 search.clear()
             return
-        if (self.board_stack.currentIndex() != 0
-                or self.source.currentIndex() == 1 and self._monitoring and not self._screen_confirmed):
+        board_unavailable = (self.source.currentIndex() == 1 and self._monitoring
+                             and not self._screen_confirmed)
+        has_confirmed_position = self._position_locked and self._last_read is not None and self._turn_known
+        if self.board_stack.currentIndex() != 0 or (board_unavailable and not has_confirmed_position):
             search.clear()
             detail = ("Open a screenshot that shows the whole chessboard." if self.source.currentIndex() == 2
                       else "Keep the whole chessboard visible so Coach can read the position.")
@@ -1692,6 +1699,8 @@ class MainWindow(QMainWindow):
         elif not result:
             status = "See what you could play next and why it helps."
             can_suggest = True
+        if board_unavailable:
+            status = "Showing the last confirmed position." + (f" {status}" if status else "")
         move_type = "Human predictions" if result and result.get("evaluation_kind") == "human-game outcome estimate" else ""
         self.coach.set_guidance(fen, snapshot, status=status, perspective="White" if self.white_bottom else "Black",
                                 move_type=move_type, can_suggest=can_suggest)
@@ -1859,7 +1868,7 @@ class MainWindow(QMainWindow):
             saved_keys = {}
         for name, field in self.key_fields.items():
             field.setText(str(saved_keys.get(name, DEFAULT_KEYS[name])))
-        for name in ("screen_eval_enabled","browser_eval_enabled","overlay_enabled","arrow_labels","show_white","show_black","show_reply","rank_best","rank_second","rank_others","only_my_color","early_suggestions","stick_to_move","steady_arrows"):
+        for name in ("screen_eval_enabled","browser_eval_enabled","overlay_enabled","arrow_labels","show_white","show_black","show_reply","rank_best","rank_second","rank_others","only_my_color","early_suggestions","stick_to_move","steady_arrows","maia_variation"):
             field=getattr(self,name)
             field.setChecked(bool(self.settings.get(name,field.isChecked())))
         self.arrow_count.setValue(int(self.settings.get("arrow_count",2)))
@@ -1949,7 +1958,7 @@ class MainWindow(QMainWindow):
                       engine=self.engine_path.text().strip(), mode=self.mode.currentText(),
                       keys={name: field.text().strip() for name, field in self.key_fields.items()})
         values.update({name:getattr(self,name).isChecked() for name in
-            ("screen_eval_enabled","browser_eval_enabled","overlay_enabled","arrow_labels","show_white","show_black","show_reply","rank_best","rank_second","rank_others","only_my_color","early_suggestions","global_keys","stick_to_move","steady_arrows")})
+            ("screen_eval_enabled","browser_eval_enabled","overlay_enabled","arrow_labels","show_white","show_black","show_reply","rank_best","rank_second","rank_others","only_my_color","early_suggestions","global_keys","stick_to_move","steady_arrows","maia_variation")})
         values.update({name:getattr(self,name).currentIndex() for name in ('engine_kind','playing_style','strength_mode','compare_a','compare_b','compare_c')})
         values.update({name:getattr(self,name).value() for name in ('engine_skill','engine_elo','human_elo')})
         values.update(eval_engine_id=self.eval_engine.currentData(),eval_seconds=self.eval_seconds.value(),eval_depth=self.eval_depth.value(),eval_human_elo=self.eval_human_elo.value(),predict_continuations=self.predict_continuations.isChecked(),prediction_plies=self.prediction_plies.value(),prediction_seconds=self.prediction_seconds.value())
@@ -2511,7 +2520,8 @@ class MainWindow(QMainWindow):
                               engine_config.entry(self).identity if engine_config.is_tiny(self) else engine_config.entry(self).kind,
                               self.strength_mode.currentText() if engine_config.entry(self).kind in ('stockfish','gaia') else "Full strength",
                               self.engine_skill.value(),self.engine_elo.value(),self.human_elo.value(),
-                              self.playing_style.currentText() if self.playing_style.isEnabled() else 'Balanced',engine_config.entry(self).identity,self.predict_continuations.isChecked(),self.prediction_plies.value(),self.prediction_seconds.value())
+                              self.playing_style.currentText() if self.playing_style.isEnabled() else 'Balanced',engine_config.entry(self).identity,self.predict_continuations.isChecked(),self.prediction_plies.value(),self.prediction_seconds.value(),
+                              maia_variation=self.maia_variation.isChecked())
 
     def suggest(self, checked=False, from_poll=False):
         try:
@@ -2623,10 +2633,26 @@ class MainWindow(QMainWindow):
             self.simple_label.setText(f"Waiting for your turn · you are {'White' if self.white_bottom else 'Black'}" if self.only_my_color.isChecked() else "Suggestions for this side are hidden")
         self.reply_label.setText((lead.get('reply_simple','')+" · after #1") if show_other and self.show_reply.isChecked() and lead.get("reply_simple") else "")
         self.reply_label.setVisible(bool(self.reply_label.text()))
-        sections = [f"<h2>{side} to move · {score_text} for {perspective}</h2><p>Evaluation: {html.escape(evaluation['provider'])} · Moves: {html.escape(result['engine'])}</p>",
+        move_provider = result['engine']
+        configuration = result.get('configuration', {})
+        if configuration.get('kind') in ('maia2', 'maia3'):
+            model = engine_library.BY_ID.get(configuration.get('engine_id'))
+            if model:
+                move_provider = model.label
+            if (rating := configuration.get('human_elo')) is not None:
+                move_provider += f" · target rating {rating}"
+        sections = [f"<h2>{side} to move · {score_text} for {perspective}</h2><p>Evaluation: {html.escape(evaluation['provider'])} · Moves: {html.escape(move_provider)}</p>",
                     ""]
+        variation = result.get('recommendation_type') in ('Maia sampled move', 'Human variation')
         if result.get('evaluation_kind')=='human-game outcome estimate':
-            sections[1]="<p><b>Maia human predictions.</b> Ranked by predicted human choice. Scores and W/D/L are human-game outcome estimates, not Stockfish search evaluations. Depth is not used.</p>"
+            choice = ("Human variation is on. Maia sampled the first move from plausible choices at the target rating."
+                      if result.get('recommendation_type') == 'Maia sampled move'
+                      else "Human variation is on. Maia can suggest a lower-ranked move."
+                      if variation
+                      else "The first move is Maia’s most likely pick for this position.")
+            sections[1]=f"<p><b>Maia human predictions.</b> {choice} Move scores and W/D/L estimate human-game outcomes.</p>"
+        elif variation:
+            sections[1] = "<p><b>Human variation is on.</b> A plausible alternative can appear as #1.</p>"
         elif result.get('recommendation_type')=='strength-limited choice':
             sections.insert(1,"<p><b>Strength-limited recommendation.</b> #1 is the engine's chosen move at your selected strength. Alternatives retain engine scores; #1 may have a lower score.</p>")
         for index, line in enumerate(move_result["lines"][:self.multipv.value()], 1):
@@ -2636,7 +2662,8 @@ class MainWindow(QMainWindow):
                 detail='human prediction' if result.get('evaluation_kind')=='human-game outcome estimate' else 'one move · no evaluation' if result.get('evaluation_kind')=='not supplied by this bot' else f'depth {line["depth"]}'
                 sections.append(f"<h3>#{index} {side}: {html.escape(line['san'])} &nbsp; {line['score']} <small>· {detail}</small></h3><p>{html.escape(line['description'])}<br>{html.escape(line['insights'])}</p>")
             if show_other and self.show_reply.isChecked() and line["reply"]:
-                sections.append(f"<p><b>Opponent’s predicted best reply — {other}, after {html.escape(line['san'])}:</b><br>{html.escape(line['reply'])}</p>")
+                reply_label = "predicted reply" if variation else "predicted best reply"
+                sections.append(f"<p><b>Opponent’s {reply_label} — {other}, after {html.escape(line['san'])}:</b><br>{html.escape(line['reply'])}</p>")
             if self.predict_continuations.isChecked() and show_current and line.get('future_simple'):
                 sections.append('<p><b>Your predicted response after that reply:</b> '+html.escape(line['future_simple'])+'</p>')
             if not self.only_my_color.isChecked() and (show_current or (show_other and self.show_reply.isChecked())):
@@ -3011,6 +3038,7 @@ class MainWindow(QMainWindow):
         self.engine_strength_form.setRowVisible(self.engine_skill,stockfish and self.strength_mode.currentText()=='Skill level')
         self.engine_strength_form.setRowVisible(self.engine_elo,stockfish and self.strength_mode.currentText()=='Elo rating')
         self.engine_strength_form.setRowVisible(self.human_elo,selected.kind in ('maia2','maia3','allie','flounder','toby'))
+        self.move_button.setText("Play suggestion" if self.maia_variation.isChecked() else "Play best")
         for field in (self.mode,self.seconds,self.depth,self.threads,self.hash_mb):
             visible = field in (self.seconds, self.threads) if toby else field in (self.seconds,self.depth) or not human and not tiny
             self.engine_limit_form.setRowVisible(field, visible)

@@ -3,6 +3,7 @@ package app.boardlens.companion;
 import android.app.Activity;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -38,21 +39,22 @@ public final class BrowserBoardActivity extends Activity {
     private String script,lastKey="",visibleFen="";
     private boolean whiteBottom=true;
     private ChessPosition position;
-    private MoveAdvantageDialog moveAdvantage;
-    private CoachPanel coach;
     private PhoneEngine.Result recommendation;
     private LocalEngines.Evaluated evaluation;
     private final Runnable observeSettings = () -> lastKey="";
     private final SharedPreferences.OnSharedPreferenceChangeListener preferenceListener = (prefs, key) -> {
         if (FloatingControls.BROWSER_ENABLED.equals(key)) return;
-        if (ArrowEngines.isColorKey(key) || PhoneSettings.SCREEN_ARROWS.equals(key) || "onlyMine".equals(key)
-                || "screen_evaluation".equals(key)) publish();
+        if (ArrowEngines.isColorKey(key) || PhoneSettings.SCREEN_ARROWS.equals(key)
+                || "screen_evaluation".equals(key) || "lookahead_my_numbers".equals(key)) publish();
         else if (ArrowEngines.PREF.equals(key) && running && analysisEnabled && position != null) {
             extraEngines.request(this, position, settings.snapshot(), main, this::publish);
             publish();
         } else if (running && analysisEnabled) {
             if ("evaluation_enabled".equals(key)) publish();
-            if ("predict".equals(key) || "prediction_plies".equals(key)) showPrediction(recommendation);
+            if ("predict".equals(key) || "prediction_plies".equals(key) || "onlyMine".equals(key)) {
+                showPrediction(recommendation);
+                publish();
+            }
             main.removeCallbacks(observeSettings);
             main.postDelayed(observeSettings, 80);
         }
@@ -81,16 +83,7 @@ public final class BrowserBoardActivity extends Activity {
         root.addView(controls);
         status=ui.text("Direct read · Open a board",14,MobileUi.MUTED,false);
         status.setPadding(ui.dp(10),ui.dp(4),ui.dp(10),ui.dp(4));
-        LinearLayout boardStatus=new LinearLayout(this);
-        boardStatus.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        boardStatus.addView(status,new LinearLayout.LayoutParams(0,-2,1));
-        coach=new CoachPanel(this,ui);
-        boardStatus.addView(ui.button("Coach",false,()->coach.show(position,whiteBottom)));
-        boardStatus.addView(ui.button("Move advantage",false,()->{
-            if(moveAdvantage==null)moveAdvantage=new MoveAdvantageDialog(this);
-            moveAdvantage.show(position);
-        }));
-        root.addView(boardStatus);
+        root.addView(status);
         page=new WebView(this);
         page.setBackgroundColor(Color.rgb(29,33,31));
         page.getSettings().setJavaScriptEnabled(true);
@@ -261,6 +254,16 @@ public final class BrowserBoardActivity extends Activity {
         String fen=read.getString("fen");
         if(fen.length()>160)return;
         boolean bottom=read.getBoolean("white_bottom");
+        JSONObject rect = read.optJSONObject("rect");
+        double viewport = read.optDouble("viewport", 0);
+        if (rect != null && viewport > 0 && page.getWidth() > 0) {
+            double scale = page.getWidth() / viewport;
+            double left = rect.getDouble("x") * scale, top = rect.getDouble("y") * scale;
+            Rect bounds = new Rect((int) left, (int) top,
+                    (int) (left + rect.getDouble("width") * scale),
+                    (int) (top + rect.getDouble("height") * scale));
+            floating.setBoard(bounds.intersect(0, 0, page.getWidth(), page.getHeight()) ? bounds : null);
+        }
         String key=fen+":"+bottom+":"+read.optString("game_result","");
         if(key.equals(lastKey))return;
         lastKey=key;
@@ -280,23 +283,25 @@ public final class BrowserBoardActivity extends Activity {
         if(board==null||!board.valid()||board.legal().isEmpty()){
             reset();status.setText("No legal move on this board");return;
         }
-        if(position==null||!position.fen().equals(board.fen()))evaluation=null;
+        if(position==null||!position.fen().equals(board.fen())){
+            evaluation=null;
+            recommendation=null;
+        }
         position=board;
-        if(moveAdvantage!=null)moveAdvantage.update(board);
-        recommendation=null;
+        floating.setAnalysisPosition(board, whiteBottom);
         long token=generation.incrementAndGet();
         moves.cancel();evaluator.cancel();
         ChessPosition root=board;
         PhoneSettings configuration=settings.snapshot();
-        status.setText(turnText(board));
+        showPrediction(recommendation);
         publish();
         extraEngines.request(this,root,configuration,main,this::publish);
         if(EngineCatalog.ready(this,configuration.engine())){
             movesWorker.submit(()->{
                 try {
                     var resultLines=moves.recommend(this,root,configuration,()->token==generation.get(),
-                        (r,done)->{if(done||configuration.early())main.post(()->acceptRecommendation(token,r));});
-                    main.post(()->acceptRecommendation(token,resultLines));
+                        (r,done)->{if(done||configuration.early())main.post(()->acceptRecommendation(token,r,done));});
+                    main.post(()->acceptRecommendation(token,resultLines,true));
                 }catch(Exception error){main.post(()->{if(token==generation.get())status.setText("Engine: "+error.getMessage());});}
             });
         }else status.setText("Install "+EngineCatalog.get(configuration.engine()).name()+" in Phone screen → Models");
@@ -314,10 +319,14 @@ public final class BrowserBoardActivity extends Activity {
         main.post(()->{if(token==generation.get()){evaluation=score;publish();}});
     }
 
-    private void acceptRecommendation(long token,PhoneEngine.Result result) {
+    private void acceptRecommendation(long token,PhoneEngine.Result result,boolean complete) {
         if(token!=generation.get() || position==null || !position.fen().equals(result.fen()))return;
-        recommendation=result;
-        showPrediction(result);
+        if (result.lines().isEmpty()) return;
+        if (!complete && settings.steady() && recommendation != null &&
+                result.lines().size() <= recommendation.lines().size() &&
+                !result.lines().get(0).move().equals(recommendation.lines().get(0).move())) return;
+        recommendation=settings.lockMove()?PhoneEngine.lockSuggestions(recommendation,result,settings.moves()):result;
+        showPrediction(recommendation);
         publish();
     }
 
@@ -328,31 +337,30 @@ public final class BrowserBoardActivity extends Activity {
     private void showPrediction(PhoneEngine.Result result) {
         if(position==null)return;
         String text=turnText(position);
-        if(settings.predict()&&settings.predictionPlies()>1&&result!=null&&!result.lines().isEmpty()){
-            var first=result.lines().get(0);
-            if(first.pv().size()>1&&position.legal().contains(first.move())){
-                ChessPosition next=position.play(first.move());
-                String reply=first.pv().get(1);
-                if(next.legal().contains(reply))text+=" · Predicted reply "+next.notation(reply);
+        if (settings.predict() && settings.predictionPlies() > 1 && result != null
+                && !result.lines().isEmpty() && (!settings.onlyMine() || position.white == whiteBottom)) {
+            var moves = PhoneMoveHints.variation(position, result.lines().get(0), settings.predictionPlies());
+            java.util.StringJoiner line = new java.util.StringJoiner(" → ");
+            ChessPosition next = position;
+            for (String move : moves) {
+                line.add(next.notation(move));
+                next = next.play(move);
             }
+            if (moves.size() > 1) text += " · " + line;
         }
         status.setText(text);
     }
 
-    private void renderCoach() {
-        if (coach != null) coach.update(position, whiteBottom);
-    }
-
     private void publish() {
-        renderCoach();
         if(!analysisEnabled||!loaded||position==null)return;
         try {
             JSONArray arrows=new JSONArray();
-            if(settings.arrows() && recommendation!=null && (!settings.onlyMine()||position.white==whiteBottom)){
-                int rank=0;
-                var lines=recommendation.lines();
-                for(var line:lines.subList(0,Math.min(settings.moves(),lines.size()))){
-                    arrows.put(new JSONObject().put("move",line.move()).put("color",settings.arrowColor(rank++)));
+            if (settings.arrows()) {
+                for (var arrow : PhoneMoveHints.arrows(position, recommendation, settings, whiteBottom)) {
+                    int number = ArrowOverlay.predictionLabel(arrow.ply(),
+                            settings.numberOnlyMyMoves(), position.white == whiteBottom);
+                    arrows.put(new JSONObject().put("move", arrow.move()).put("color", arrow.cssColor())
+                            .put("dashed", arrow.ply() > 1).put("label", number));
                 }
             }
             if(settings.arrows()&&(!settings.onlyMine()||position.white==whiteBottom)){
@@ -374,8 +382,10 @@ public final class BrowserBoardActivity extends Activity {
     private void reset() {
         generation.incrementAndGet();moves.cancel();evaluator.cancel();extraEngines.cancel();
         position=null;recommendation=null;evaluation=null;lastKey="";
-        if(moveAdvantage!=null)moveAdvantage.update(null);
-        if(coach!=null)renderCoach();
+        if (floating != null) {
+            floating.setAnalysisPosition(null, whiteBottom);
+            floating.setBoard(null);
+        }
         if(loaded&&page!=null)page.evaluateJavascript("window.boardLensLocalHints=null",null);
     }
     @Override protected void onStart(){
@@ -399,8 +409,7 @@ public final class BrowserBoardActivity extends Activity {
         if (page!=null) page.saveState(state);
     }
     @Override protected void onDestroy(){
-        if(moveAdvantage!=null)moveAdvantage.close();
-        if(coach!=null)coach.close();
+        if (floating != null) floating.dispose();
         main.removeCallbacksAndMessages(null);
         discardPopup();
         extraEngines.close();

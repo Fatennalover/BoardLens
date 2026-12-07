@@ -243,6 +243,7 @@ class GameReview(QDialog):
         settings = self.workspace.search_settings()
         same_engine = engine_index == self.workspace.engine_kind.currentIndex()
         settings = replace(settings, multipv=1, predict_continuations=False, engine_id=entry.identity,
+                           maia_variation=simulate and settings.maia_variation,
                            engine_kind=entry.identity if entry.kind == "tiny" else entry.kind,
                            mode=self.workspace.mode.currentText(),
                            strength=settings.strength if same_engine else "Full strength",

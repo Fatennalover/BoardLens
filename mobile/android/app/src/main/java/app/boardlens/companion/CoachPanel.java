@@ -1,6 +1,6 @@
 package app.boardlens.companion;
 
-import android.app.Activity;
+import android.content.Context;
 import android.app.AlertDialog;
 import android.os.Handler;
 import android.os.Looper;
@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class CoachPanel implements AutoCloseable {
     private static final int MOVE_COLOR = 0xffeab1ff;
     private static final int REPLY_COLOR = 0xff76e3dc;
-    private final Activity activity;
+    private final Context context;
     private final MobileUi ui;
     private final PhoneSettings settings;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -35,46 +35,78 @@ final class CoachPanel implements AutoCloseable {
     private LinearLayout cards;
     private TextView status;
     private ChessPosition board;
-    private boolean whiteBottom, thinking;
+    private boolean whiteBottom, thinking, compact;
     private PhoneEngine.Result result;
     private String selected = "", error = "";
 
-    CoachPanel(Activity activity, MobileUi ui) {
-        this.activity = activity;
+    CoachPanel(Context context, MobileUi ui) {
+        this.context = context;
         this.ui = ui;
-        settings = new PhoneSettings(activity, "local-coach");
+        settings = new PhoneSettings(context, "local-coach");
     }
 
     void show(ChessPosition position, boolean bottom) {
         if (dialog != null) return;
         LinearLayout page = ui.column();
         page.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8));
-        preview = new StudioBoard(activity);
-        preview.maximumSide(222);
-        page.addView(preview);
-        status = ui.text("", 14, MobileUi.MUTED, false);
-        page.addView(status);
-        ui.gap(page, 6);
-        cards = ui.column();
-        ScrollView scroll = new ScrollView(activity);
-        scroll.addView(cards);
-        page.addView(scroll, new LinearLayout.LayoutParams(-1, ui.dp(205)));
-        dialog = new AlertDialog.Builder(activity).setTitle("Coach").setView(page)
+        buildContent(page);
+        dialog = new AlertDialog.Builder(context).setTitle("Coach").setView(page)
                 .setNegativeButton("Close", null).setNeutralButton("Settings…", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
                 .setOnClickListener(view -> options()));
         dialog.setOnDismissListener(ignored -> {
             dialog = null;
-            board = null;
-            result = null;
-            cancel();
+            releaseView();
         });
         dialog.show();
         update(position, bottom);
     }
 
+    void mount(LinearLayout page, ChessPosition position, boolean bottom) {
+        compact = true;
+        buildContent(page);
+        update(position, bottom);
+    }
+
+    void unmount() {
+        if (compact) {
+            compact = false;
+            releaseView();
+        }
+    }
+
+    PhoneSettings optionsSettings() {
+        return settings;
+    }
+
+    private void buildContent(LinearLayout page) {
+        preview = new StudioBoard(context);
+        preview.maximumSide(compact ? 144 : 222);
+        if (!compact) page.addView(preview);
+        status = ui.text("", 14, MobileUi.MUTED, false);
+        page.addView(status);
+        ui.gap(page, 6);
+        cards = ui.column();
+        if (compact) {
+            page.addView(cards);
+        } else {
+            ScrollView scroll = new ScrollView(context);
+            scroll.addView(cards);
+            page.addView(scroll, new LinearLayout.LayoutParams(-1, ui.dp(205)));
+        }
+    }
+
+    private void releaseView() {
+        cancel();
+        board = null;
+        result = null;
+        preview = null;
+        cards = null;
+        status = null;
+    }
+
     void update(ChessPosition position, boolean bottom) {
-        if (dialog == null) return;
+        if (status == null) return;
         boolean same = board != null && position != null && board.fen().equals(position.fen());
         boolean flipped = whiteBottom != bottom;
         whiteBottom = bottom;
@@ -106,7 +138,7 @@ final class CoachPanel implements AutoCloseable {
             render();
             return;
         }
-        if (!EngineCatalog.ready(activity, settings.engine())) {
+        if (!EngineCatalog.ready(context, settings.engine())) {
             error = "Install " + EngineCatalog.get(settings.engine()).name()
                     + " in Engine library, or choose an installed engine in Coach settings.";
             render();
@@ -114,6 +146,7 @@ final class CoachPanel implements AutoCloseable {
         }
         PhoneSettings configuration = settings.snapshot().override(Map.of(
                 "moves", settings.p.getInt("moves", 3),
+                "predict", settings.p.getBoolean("show_reply", true),
                 "prediction_plies", settings.p.getInt("prediction_plies", 2),
                 "prediction_seconds", settings.p.getFloat("prediction_seconds", .55f)));
         int ticket = revision.get();
@@ -122,7 +155,7 @@ final class CoachPanel implements AutoCloseable {
         worker.submit(() -> {
             if (ticket != revision.get()) return;
             try {
-                PhoneEngine.Result ready = engine.coach(activity.getApplicationContext(), position, configuration,
+                PhoneEngine.Result ready = engine.recommend(context.getApplicationContext(), position, configuration,
                         () -> ticket == revision.get(), null);
                 main.post(() -> accept(ticket, ready, ""));
             } catch (Exception unavailable) {
@@ -133,7 +166,7 @@ final class CoachPanel implements AutoCloseable {
     }
 
     private void accept(int ticket, PhoneEngine.Result ready, String failure) {
-        if (ticket != revision.get() || dialog == null) return;
+        if (ticket != revision.get() || status == null) return;
         thinking = false;
         result = currentResult(board, ready);
         error = failure;
@@ -152,9 +185,8 @@ final class CoachPanel implements AutoCloseable {
     }
 
     private void render() {
-        if (dialog == null) return;
+        if (status == null) return;
         preview.position(board, whiteBottom);
-        preview.setVisibility(board == null ? android.view.View.GONE : android.view.View.VISIBLE);
         cards.removeAllViews();
         List<StudioBoard.Arrow> arrows = new ArrayList<>();
         if (board == null) {
@@ -179,6 +211,7 @@ final class CoachPanel implements AutoCloseable {
                 ChessPosition after = board.play(move);
                 boolean active = selected.equals(move);
                 LinearLayout row = ui.card();
+                if (compact) row.setPadding(ui.dp(9), ui.dp(7), ui.dp(9), ui.dp(7));
                 if (active) {
                     row.getBackground().setTint(0xff493864);
                     arrows.add(new StudioBoard.Arrow(move, moveColor));
@@ -212,19 +245,22 @@ final class CoachPanel implements AutoCloseable {
                     render();
                 });
                 cards.addView(row);
+                if (compact && active) cards.addView(preview);
                 ui.gap(cards, 6);
             }
         }
         preview.hints(-1, arrows);
+        preview.setVisibility(board != null && (!compact || !arrows.isEmpty())
+                ? android.view.View.VISIBLE : android.view.View.GONE);
     }
 
     private void options() {
         List<EngineCatalog.Entry> engines = new ArrayList<>();
         for (EngineCatalog.Entry entry : EngineCatalog.ALL) {
-            if (EngineCatalog.ready(activity, entry.id())) engines.add(entry);
+            if (EngineCatalog.ready(context, entry.id())) engines.add(entry);
         }
         if (engines.isEmpty()) engines.add(EngineCatalog.get("stockfish"));
-        ScrollView scroll = new ScrollView(activity);
+        ScrollView scroll = new ScrollView(context);
         LinearLayout page = ui.column();
         page.setPadding(ui.dp(20), ui.dp(6), ui.dp(20), ui.dp(12));
         scroll.addView(page);
@@ -246,7 +282,7 @@ final class CoachPanel implements AutoCloseable {
         CheckBox showEvaluation = flag(page, "Show Coach evaluation", "show_evaluation");
         EditText moveColor = color(page, "Move arrow color", "move_color", MOVE_COLOR);
         EditText replyColor = color(page, "Reply arrow color", "reply_color", REPLY_COLOR);
-        AlertDialog options = new AlertDialog.Builder(activity).setTitle("Coach settings").setView(scroll)
+        AlertDialog options = new AlertDialog.Builder(context).setTitle("Coach settings").setView(scroll)
                 .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create();
         options.setOnShowListener(ignored -> options.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             try {
@@ -278,7 +314,7 @@ final class CoachPanel implements AutoCloseable {
     }
 
     private CheckBox flag(LinearLayout page, String label, String key) {
-        CheckBox field = new CheckBox(activity);
+        CheckBox field = new CheckBox(context);
         field.setText(label);
         field.setChecked(settings.p.getBoolean(key, true));
         page.addView(field);
@@ -287,7 +323,7 @@ final class CoachPanel implements AutoCloseable {
 
     private EditText color(LinearLayout page, String label, String key, int fallback) {
         page.addView(ui.text(label, 13, MobileUi.MUTED, true));
-        EditText field = new EditText(activity);
+        EditText field = new EditText(context);
         field.setSingleLine(true);
         field.setContentDescription(label);
         field.setText(settings.p.getString(key, String.format(Locale.ROOT,"#%06x", fallback & 0xffffff)));
@@ -304,8 +340,8 @@ final class CoachPanel implements AutoCloseable {
 
     private Spinner choices(LinearLayout page, String title, String[] names, int selectedIndex) {
         page.addView(ui.text(title, 13, MobileUi.MUTED, true));
-        Spinner field = new Spinner(activity);
-        ArrayAdapter<String> values = new ArrayAdapter<>(activity, android.R.layout.simple_spinner_item, names);
+        Spinner field = new Spinner(context);
+        ArrayAdapter<String> values = new ArrayAdapter<>(context, android.R.layout.simple_spinner_item, names);
         values.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         field.setAdapter(values);
         field.setSelection(Math.max(0, selectedIndex));
@@ -315,7 +351,7 @@ final class CoachPanel implements AutoCloseable {
 
     private EditText number(LinearLayout page, String title, Number value, boolean decimal) {
         page.addView(ui.text(title, 13, MobileUi.MUTED, true));
-        EditText field = new EditText(activity);
+        EditText field = new EditText(context);
         field.setSingleLine(true);
         field.setInputType(decimal ? 8194 : 2);
         field.setText(value.toString());
@@ -334,6 +370,7 @@ final class CoachPanel implements AutoCloseable {
 
     @Override public void close() {
         if (dialog != null) dialog.dismiss();
+        unmount();
         cancel();
         worker.close(engine::close);
     }

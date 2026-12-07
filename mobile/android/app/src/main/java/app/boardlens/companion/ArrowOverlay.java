@@ -182,7 +182,7 @@ final class ArrowOverlay extends View {
       pen.setStrokeWidth(cell * (narrow[i] ? .056f : .10f));
       pen.setStrokeCap(Paint.Cap.ROUND);
       int ply = i < predictionPlies.size() ? predictionPlies.get(i) : 0;
-      if (ply > 0) {
+      if (ply > 1) {
         float dash = Math.max(3, cell * .16f);
         pen.setPathEffect(new DashPathEffect(new float[]{dash, dash * .6f}, 0));
       }

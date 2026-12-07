@@ -14,34 +14,27 @@ import java.util.*;
 public class PhoneScreenActivity extends Activity {
  private PhoneSettings settings;private MobileUi ui;private PhoneDashboard dashboard;
  private boolean movesPage;
- private MoveAdvantageDialog moveAdvantage;
- private CoachPanel coach;
+ private FloatingControls.Analysis pendingAnalysis;
  private ChessPosition lastOpeningPosition, lastMovePosition;
  private String lastOpening="";
  private TextView movesOpening,movesText;
  private LinearLayout content;private boolean settingsPage,pendingOverlay,pendingFloatingOpen;
  private final Map<String,View> controls=new HashMap<>();private TextView modelNote;private EditText moveTime;
- @Override public void onCreate(Bundle saved){super.onCreate(saved);Diagnostics.install(this);settings=new PhoneSettings(this);ui=new MobileUi(this);pendingOverlay=saved!=null&&saved.getBoolean("overlay");pendingFloatingOpen=saved!=null&&saved.getBoolean("open_floating");getWindow().setStatusBarColor(ui.backdrop());getWindow().setNavigationBarColor(ui.backdrop());if(Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::goBack);show();}
+ @Override public void onCreate(Bundle saved){super.onCreate(saved);Diagnostics.install(this);settings=new PhoneSettings(this);ui=new MobileUi(this);pendingOverlay=saved!=null&&saved.getBoolean("overlay");pendingFloatingOpen=saved!=null&&saved.getBoolean("open_floating");String savedAnalysis=saved==null?null:saved.getString(ScreenService.FLOATING_ANALYSIS_EXTRA);if(savedAnalysis!=null)pendingAnalysis=FloatingControls.Analysis.valueOf(savedAnalysis);getWindow().setStatusBarColor(ui.backdrop());getWindow().setNavigationBarColor(ui.backdrop());if(Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::goBack);show();}
  private void show(){settingsPage=false;movesPage=false;
  ui=new MobileUi(this);
  getWindow().setStatusBarColor(ui.backdrop());getWindow().setNavigationBarColor(ui.backdrop());
  dashboard=new PhoneDashboard(this,new PhoneDashboard.Actions(){
   public void start(){PhoneScreenActivity.this.start();}public void stop(){stopService(new Intent(PhoneScreenActivity.this,ScreenService.class));}public void hide(){moveTaskToBack(true);}
   public void scan(){if(ScreenService.running)startService(new Intent(PhoneScreenActivity.this,ScreenService.class).setAction("REFRESH"));else PhoneScreenActivity.this.start();}
-  public String timeLabel(){EngineCatalog.Entry move=EngineCatalog.get(settings.engine());return "Move: "+settings.seconds()+" s"+(move.maia()?" budget":"")+" · Eval: "+(!settings.evaluationEnabled()?"Off":EngineCatalog.get(settings.evaluator()).maia()?"one pass":settings.evaluationSeconds()+" s");}
+  public String timeLabel(){EngineCatalog.Entry move=EngineCatalog.get(settings.engine());return (move.maia()?"Replies: "+settings.predictionSeconds()+" s":"Move: "+settings.seconds()+" s")+" · Eval: "+(!settings.evaluationEnabled()?"Off":EngineCatalog.get(settings.evaluator()).maia()?"one pass":settings.evaluationSeconds()+" s");}
   public void timeSettings(){showTiming();}
   public String downloadLabel(){return ModelDownloads.running?ModelDownloads.message:"";}
   public void moves(){showMoves();}
   public void practice(){PracticeActivity.open(PhoneScreenActivity.this,true);}
-  public void moveAdvantage(){
-    if(moveAdvantage==null)moveAdvantage=new MoveAdvantageDialog(PhoneScreenActivity.this);
-    moveAdvantage.show(ScreenService.trackedPosition);
-  }
-  public void coach(){
-    if(coach==null)coach=new CoachPanel(PhoneScreenActivity.this,ui);
-    coach.show(ScreenService.trackedPosition,ScreenService.trackedWhiteBottom);
-  }
-  public void openFloatingMenu(){PhoneScreenActivity.this.openFloatingMenu();}
+  public void moveAdvantage(){PhoneScreenActivity.this.openFloatingMenu(FloatingControls.Analysis.ADVANTAGE);}
+  public void coach(){PhoneScreenActivity.this.openFloatingMenu(FloatingControls.Analysis.COACH);}
+  public void openFloatingMenu(){PhoneScreenActivity.this.openFloatingMenu(null);}
   public void closeFloatingMenu(){
     settings.p.edit().putBoolean(FloatingControls.ENABLED, false).apply();
     refresh();
@@ -51,15 +44,15 @@ public class PhoneScreenActivity extends Activity {
  });MobileUi.inset(this,dashboard.root);setContentView(dashboard.root);refresh();}
  void showTiming(){
   LinearLayout root=ui.column();root.setPadding(ui.dp(24),ui.dp(12),ui.dp(24),0);EngineCatalog.Entry move=EngineCatalog.get(settings.engine()),eval=EngineCatalog.get(settings.evaluator());
-  EditText moveField=timeInput(root,move.maia()?"Maia thinking budget · seconds":"Move time · seconds",settings.seconds(),"move_seconds"),evalField=!settings.evaluationEnabled()||eval.maia()?null:timeInput(root,"Evaluation time · seconds",settings.evaluationSeconds(),"eval_seconds");
-  if(move.maia())root.addView(ui.text("First move appears when ready. This budget limits extra replies; a running pass may finish after it. Maia does not deepen its main prediction.",14,MobileUi.MUTED,false));
+  EditText moveField=timeInput(root,move.maia()?"Reply time · seconds":"Move time · seconds",move.maia()?settings.predictionSeconds():settings.seconds(),"move_seconds"),evalField=!settings.evaluationEnabled()||eval.maia()?null:timeInput(root,"Evaluation time · seconds",settings.evaluationSeconds(),"eval_seconds");
+  if(move.maia())root.addView(ui.text("Maia shows the first move when ready. This budget starts afterward and controls extra predictions.",14,MobileUi.MUTED,false));
   if(!settings.evaluationEnabled())root.addView(ui.text("Evaluation is off. Enable it in Settings to use its timer.",14,MobileUi.MUTED,false));
   else if(eval.maia())root.addView(ui.text("Maia evaluation also uses one pass.",14,MobileUi.MUTED,false));
   if(settings.mode().equals("Depth")&&!move.tiny()&&!move.maia())root.addView(ui.text("Saving a move time uses Time + depth, stopping at the first limit.",13,MobileUi.MUTED,false));
   AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Thinking times").setView(root).setPositiveButton("Save",null).setNegativeButton("Cancel",null).create();
   dialog.setOnShowListener(ignored->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
    Float m=readTime(moveField,.05f),e=readTime(evalField,.03f);if((moveField!=null&&m==null)||(evalField!=null&&e==null))return;
-   android.content.SharedPreferences.Editor edit=settings.p.edit();if(m!=null){edit.putFloat("seconds",m);if(settings.mode().equals("Depth")&&!move.tiny()&&!move.maia())edit.putString("mode","Time + depth");}if(e!=null)edit.putFloat("evaluation_seconds",e);edit.apply();dialog.dismiss();refresh();Toast.makeText(this,"Thinking times saved",Toast.LENGTH_SHORT).show();
+   android.content.SharedPreferences.Editor edit=settings.p.edit();if(m!=null){edit.putFloat(move.maia()?"prediction_seconds":"seconds",m);if(settings.mode().equals("Depth")&&!move.tiny()&&!move.maia())edit.putString("mode","Time + depth");}if(e!=null)edit.putFloat("evaluation_seconds",e);edit.apply();dialog.dismiss();refresh();Toast.makeText(this,"Thinking times saved",Toast.LENGTH_SHORT).show();
   }));dialog.show();
  }
  private EditText timeInput(LinearLayout root,String label,float value,String tag){root.addView(ui.text(label,14,MobileUi.MUTED,false));EditText field=new EditText(this);field.setTag(tag);field.setTextColor(MobileUi.FG);field.setInputType(8194);field.setSingleLine();field.setText(String.valueOf(value));root.addView(field,new LinearLayout.LayoutParams(-1,ui.dp(52)));ui.gap(root,12);return field;}
@@ -69,7 +62,7 @@ public class PhoneScreenActivity extends Activity {
   String[] help={
    "Press Start, approve sharing your entire screen, then press Home or Open another app. BoardLens keeps scanning while its foreground-service notification is present, even when its interface is closed. Stop in the app or notification ends the session. Keep all 64 squares visible. Reading pauses on BoardLens’s own screens to avoid reading its preview.",
    "All phone-screen engines run on this device. Stockfish and Flounder share the Stockfish data file. LC0 is an optional CPU engine with a separate 19 MB network. Maia 2 and Maia 3 5M/23M/79M are optional data-model downloads. Original Tiny bots are built into the complete APK. Competition ratings are reference results, not guaranteed phone ratings. The Computer companion section remains available for controlling desktop boards, but is not needed for phone analysis. Downloads are checksum-verified and keep working offline. Recommendation and evaluation engines are independent. Maia evaluation is a human expected score, not Stockfish centipawns or a win probability.",
-   "Use the main screen’s timing button for move and evaluation seconds. Evaluation Off stops and unloads its separate engine; hiding Screen evaluation only hides the floating display. Stockfish accepts time, depth, or whichever limit is reached first. LC0 also accepts UCI time/depth limits, but its tree depth is different from Stockfish. Flounder uses Stockfish with an Elo limit. Tiny bots control their own depth; think time supplies their clock budget. All four Maia move models have a thinking-time budget. Their first prediction appears as soon as it finishes; the remaining time limits optional reply calculations. The first pass is allowed to finish even if it exceeds the budget, and a running reply pass may also finish after it. More time permits more of the selected continuation, not a deeper or stronger main Maia prediction. With Predict replies off, Maia makes just one pass. Maia evaluation is also one pass, so it has no search timer. Maia 2 uses rating buckets from below 1100 to 2000 and above; Maia 3 accepts a wider target rating. Show moves while thinking shows early results. Predict replies extends the chosen engine’s line. Three plies means your move, an opponent reply, then your response. Maia keeps a bounded cache of move rankings for recognized and predicted positions; changing rating, model or position uses the corresponding separate result.",
+   "Use the main screen’s timing button for move and evaluation seconds. Evaluation Off stops and unloads its separate engine; hiding Screen evaluation only hides the floating display. Stockfish accepts time, depth, or whichever limit is reached first. LC0 also accepts UCI time/depth limits, but its tree depth is different from Stockfish. Flounder uses Stockfish with an Elo limit. Tiny bots control their own depth; think time supplies their clock budget. Maia shows its first prediction when it finishes. The separate Reply time budget starts afterward and controls how many further replies it can calculate. A running inference may finish after the budget. More time permits more of the selected continuation, not a deeper or stronger main Maia prediction. With Predict replies off, Maia makes just one pass. Maia evaluation is also one pass, so it has no search timer. Maia 2 uses rating buckets from below 1100 to 2000 and above; Maia 3 accepts a wider target rating. Show moves while thinking shows early results. Predict replies extends the chosen engine’s line. Three plies means your move, an opponent reply, then your response. Maia keeps a bounded cache of move rankings for recognized and predicted positions; changing rating, model or position uses the corresponding separate result.",
    "Screen evaluation appears beside or above the board, or in the position you choose. Positive scores favor the side at the bottom of the board. Its time and depth limits are independent from the move engine. The bar updates while Stockfish is thinking. Drag the evaluation bar to move it. Screen arrows pass taps through to the chess app. Only my color waits during the opponent’s turn. Coach has its own engine. Tap a suggested move in Coach to see a violet arrow for the move and a dashed teal arrow for the likely reply. The preview clears when the position changes.",
    "Android asks for screen-sharing approval for each new capture session. Display over other apps is needed for the menu, arrows and evaluation bar and stays allowed until revoked. Normal analysis needs no Accessibility service. Android may stop sharing when you lock the device, revoke access or force-stop the app. Protected screens cannot be read. Scan now discards the current target and starts a fresh search. Unusual themes, hidden pieces and unsupported 3D camera angles can remain unreadable. Settings save automatically."
   };
@@ -91,26 +84,27 @@ public class PhoneScreenActivity extends Activity {
  private void toggle(String title,String detail,String key,boolean fallback){content.addView(ui.toggle(title,detail,settings.p.getBoolean(key,fallback),value->{settings.p.edit().putBoolean(key,value).apply();refreshLimits();}));}
  private void engineSettings(){settingsPage=true;movesPage=false;controls.clear();ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(ui.backdrop());LinearLayout root=ui.column();root.setPadding(ui.dp(20),ui.dp(12),ui.dp(20),ui.dp(24));scroll.addView(root);root.addView(ui.header("Phone settings","Back to board",this::show,this::showHelp));
   group(root,"Engines");engine("Move engine","engine",false);content.addView(ui.button("Models & downloads",false,()->startActivity(new Intent(this,ModelsActivity.class))),new LinearLayout.LayoutParams(-1,ui.dp(48)));ui.gap(content,8);modelNote=ui.text("",13,MobileUi.MUTED,false);content.addView(modelNote);
-  group(root,"Move thinking");String[] modes=ArrowEngines.MODES.toArray(new String[0]);choice("Stop at","mode",modes,Arrays.asList(modes).indexOf(settings.mode()),i->settings.p.edit().putString("mode",modes[i]).apply());seconds("Thinking time · seconds","seconds",settings.seconds(),.05f,30f);number("Search depth","depth",1,60,settings.depth());number("Target rating","rating",600,2600,settings.rating());number("Stockfish skill","skill",0,20,settings.skill());number("CPU threads","threads",1,Math.max(1,Math.min(8,Runtime.getRuntime().availableProcessors())),settings.threads());
+  group(root,"Move thinking");String[] modes=ArrowEngines.MODES.toArray(new String[0]);choice("Stop at","mode",modes,Arrays.asList(modes).indexOf(settings.mode()),i->settings.p.edit().putString("mode",modes[i]).apply());seconds("Thinking time · seconds","seconds",settings.seconds(),.05f,30f);number("Search depth","depth",1,60,settings.depth());number("Target rating","rating",600,2600,settings.rating());toggle("Human variation","Allow occasional alternatives suited to the position","maia_variation",false);number("Stockfish skill","skill",0,20,settings.skill());number("CPU threads","threads",1,Math.max(1,Math.min(8,Runtime.getRuntime().availableProcessors())),settings.threads());
   group(root,"Evaluation");toggle("Evaluate position","Off stops the engine and saves power","evaluation_enabled",true);engine("Evaluation engine","evaluator",true);seconds("Evaluation time · seconds","evaluation_seconds",settings.evaluationSeconds(),.03f,30f);number("Evaluation depth limit","evaluation_depth",1,40,settings.evaluationDepth());
   String[] styles={"Balanced","Aggressive","Defensive","Human-like"};choice("Playing style","style",styles,Math.max(0,Arrays.asList(styles).indexOf(settings.style())),i->settings.p.edit().putString("style",styles[i]).apply());
-  group(root,"Suggestions");content.addView(ui.button("Arrow engines…",false,()->ArrowEngineMenu.edit(this,settings)),new LinearLayout.LayoutParams(-1,ui.dp(48)));number("Recommended moves","moves",1,5,settings.moves());toggle("Show moves while thinking","Show the first result early","early",true);toggle("Predict replies","Opponent move, then your response","predict",true);number("Prediction length · plies","prediction_plies",1,12,settings.predictionPlies());seconds("Reply time budget","prediction_seconds",settings.predictionSeconds(),.1f,60f);
+  group(root,"Suggestions");content.addView(ui.button("Arrow engines…",false,()->ArrowEngineMenu.edit(this,settings)),new LinearLayout.LayoutParams(-1,ui.dp(48)));number("Recommended moves","moves",1,5,settings.moves());toggle("Show moves while thinking","Show the first result early","early",true);toggle("Predict replies","Opponent move, then your response","predict",true);number("Prediction length · plies","prediction_plies",1,PhoneSettings.MAX_LOOKAHEAD_PLIES,settings.predictionPlies());seconds("Reply time budget","prediction_seconds",settings.predictionSeconds(),.1f,60f);
   toggle("Number only my moves","Number the bottom color. Opponent reply arrows stay visible.","lookahead_my_numbers",false);
-  toggle("Steady arrows","Reduce changes during thinking","steady",true);toggle("Lock moves","Keep the first suggestion for this position","lock_move",false);
+  toggle("Steady arrows","Reduce changes during thinking","steady",true);toggle("Lock moves","Keep the selected suggestions for this position","lock_move",false);
   group(root,"On-screen display");toggle("Floating menu","Show the BoardLens logo over other apps",FloatingControls.ENABLED,true);toggle("Screen evaluation","Hide only · evaluation keeps running","screen_evaluation",true);String[] barPositions={"Auto","Top","Bottom","Left","Right","Custom"};choice("Eval bar · drag it on screen","evaluation_position",barPositions,Arrays.asList(barPositions).indexOf(settings.evaluationPosition()),i->settings.p.edit().putString("evaluation_position",barPositions[i]).apply());toggle("Screen arrows","Show arrows over chess apps and in BoardLens’s browser",PhoneSettings.SCREEN_ARROWS,true);toggle("Only my color","Use the side at the bottom","onlyMine",false);String[] orientation={"Auto","White at bottom","Black at bottom"},turn={"Auto","White","Black"};choice("Orientation","orientation",orientation,Arrays.asList(orientation).indexOf(settings.orientation()),i->settings.p.edit().putString("orientation",orientation[i]).apply());choice("Side to move","turn",turn,Arrays.asList(turn).indexOf(settings.turn()),i->settings.p.edit().putString("turn",turn[i]).apply());
   ui.gap(root,16);root.addView(ui.text("Saved automatically",14,MobileUi.MUTED,false));MobileUi.inset(this,scroll);setContentView(scroll);refreshLimits();
  }
  private void refreshLimits(){
   EngineCatalog.Entry e=EngineCatalog.get(settings.engine());boolean search=!e.policy()&&!e.tiny();
-  visible("mode",search);visible("depth",search&&!settings.mode().equals("Time"));visible("seconds",true);
+  visible("mode",search);visible("depth",search&&!settings.mode().equals("Time"));visible("seconds",!e.policy());
   if(moveTime!=null){moveTime.setEnabled(!search||!settings.mode().equals("Depth"));moveTime.setAlpha(moveTime.isEnabled()?1f:.45f);}
   visible("rating",e.maia()||e.id().equals("flounder"));visible("skill",e.id().equals("stockfish"));visible("threads",!e.tiny());visible("moves",!e.tiny());
   visible("evaluation_seconds",settings.evaluationEnabled()&&!EngineCatalog.get(settings.evaluator()).maia());visible("evaluation_depth",settings.evaluationEnabled()&&!EngineCatalog.get(settings.evaluator()).maia());
-  visible("style",e.kind().equals("stockfish"));visible("evaluation_position",settings.screenEvaluation());visible("prediction_plies",settings.predict());visible("prediction_seconds",settings.predict()&&!e.maia());
+  visible("style",e.kind().equals("stockfish"));visible("evaluation_position",settings.screenEvaluation());visible("prediction_plies",settings.predict());visible("prediction_seconds",settings.predict());
   if(modelNote!=null)modelNote.setText(e.maia()?(settings.predict()?"Maia: first move when ready; time limits extra reply calculations.":"Maia uses one pass. Predict replies is off."):e.tiny()?"Original bot · one move per search · its depth is automatic.":settings.mode().equals("Depth")?"Depth mode uses the depth limit. Select Time or Time + depth to use seconds.":"Move and evaluation time limits are independent.");
  }
  private void visible(String key,boolean show){View view=controls.get(key);if(view!=null)view.setVisibility(show?View.VISIBLE:View.GONE);}
- private void openFloatingMenu(){
+ private void openFloatingMenu(FloatingControls.Analysis analysis){
+  pendingAnalysis = analysis;
   settings.p.edit().putBoolean(FloatingControls.ENABLED, true).apply();
   pendingFloatingOpen = true;
   if(!ScreenService.running){
@@ -124,7 +118,8 @@ public class PhoneScreenActivity extends Activity {
  }
  private void showFloatingMenuOnBoard(){
   pendingFloatingOpen = false;
-  ScreenService.openFloatingMenu();
+  ScreenService.openFloatingMenu(pendingAnalysis);
+  pendingAnalysis = null;
   moveTaskToBack(true);
  }
  private void start(){
@@ -143,9 +138,12 @@ public class PhoneScreenActivity extends Activity {
   if(request!=42)return;
   boolean open = pendingFloatingOpen;
   pendingFloatingOpen = false;
+  String analysis = pendingAnalysis == null ? null : pendingAnalysis.name();
+  pendingAnalysis = null;
   if(result==RESULT_OK&&data!=null){
     startForegroundService(new Intent(this,ScreenService.class).putExtra("consent",data)
-        .putExtra(ScreenService.OPEN_FLOATING_EXTRA, open));
+        .putExtra(ScreenService.OPEN_FLOATING_EXTRA, open)
+        .putExtra(ScreenService.FLOATING_ANALYSIS_EXTRA, analysis));
     moveTaskToBack(true);
   }else Toast.makeText(this,"Screen sharing was not started",Toast.LENGTH_SHORT).show();
  }
@@ -167,8 +165,6 @@ public class PhoneScreenActivity extends Activity {
  private void refresh(){
   if(isFinishing())return;
   ChessPosition position=ScreenService.trackedPosition;
-  if(moveAdvantage!=null)moveAdvantage.update(position);
-  if(coach!=null)coach.update(position,ScreenService.trackedWhiteBottom);
   if(position!=lastOpeningPosition){
     if(position!=null)OpeningNames.load(this);
     lastOpening=OpeningNames.find(position);lastOpeningPosition=position;
@@ -188,7 +184,6 @@ public class PhoneScreenActivity extends Activity {
                      ScreenService.evaluation,ScreenService.whiteShare,ScreenService.preview);
   }
  }
- @Override protected void onDestroy(){if(moveAdvantage!=null)moveAdvantage.close();if(coach!=null)coach.close();super.onDestroy();}
  @Override protected void onStart(){super.onStart();PhoneUiVisibility.start(this);}
  @Override protected void onStop(){PhoneUiVisibility.stop(this);super.onStop();}
  @Override protected void onResume(){super.onResume();ScreenService.listener=this::refresh;if(pendingOverlay){
@@ -199,7 +194,7 @@ public class PhoneScreenActivity extends Activity {
   }else pendingFloatingOpen=false;
  }if(settingsPage)engineSettings();else refresh();}
  @Override protected void onPause(){ScreenService.listener=null;super.onPause();}
- @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("overlay",pendingOverlay);out.putBoolean("open_floating",pendingFloatingOpen);super.onSaveInstanceState(out);}
+ @Override protected void onSaveInstanceState(Bundle out){out.putBoolean("overlay",pendingOverlay);out.putBoolean("open_floating",pendingFloatingOpen);if(pendingAnalysis!=null)out.putString(ScreenService.FLOATING_ANALYSIS_EXTRA,pendingAnalysis.name());super.onSaveInstanceState(out);}
  private void goBack(){if(settingsPage||movesPage)show();else finish();}
  @Override @android.annotation.SuppressLint("GestureBackNavigation")
   public void onBackPressed(){goBack();}

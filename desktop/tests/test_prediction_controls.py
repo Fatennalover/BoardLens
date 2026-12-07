@@ -1,8 +1,148 @@
+from contextlib import nullcontext
 from copy import deepcopy
+from types import SimpleNamespace
 import chess,chess.engine,pytest
 from chess_helper.core import SearchSettings
-from chess_helper.engine import EngineJob,summarize
+from chess_helper.engine import EngineJob, EngineSession, summarize
 from chess_helper.app import MainWindow
+
+
+@pytest.mark.parametrize("kind", ["maia2", "maia3"])
+def test_maia_keeps_policy_rank_when_the_comparison_inherits_a_playing_style(kind):
+    board = chess.Board()
+    preferred, alternative = map(chess.Move.from_uci, ("e2e4", "g1f3"))
+
+    class Analysis:
+        multipv = [
+            {"pv": [preferred], "score": chess.engine.PovScore(chess.engine.Cp(10), chess.WHITE)},
+            {"pv": [alternative], "score": chess.engine.PovScore(chess.engine.Cp(60), chess.WHITE)},
+        ]
+
+        def __iter__(self):
+            return iter(self.multipv)
+
+        def wait(self):
+            return SimpleNamespace(move=preferred)
+
+    options = {}
+
+    def analyze(position, limit, *, multipv):
+        assert position == board
+        assert multipv == 2 and limit.nodes == 1
+        return nullcontext(Analysis())
+
+    engine = SimpleNamespace(options={"MultiPV": SimpleNamespace(max=10), "Elo": None, "Temperature": None},
+                             id={"name": "Maia fixture"}, configure=options.update, analysis=analyze)
+    settings = SearchSettings(engine_kind=kind, multipv=2, style="Aggressive", human_elo=2000)
+    result = EngineJob()._search_once(engine, board, settings)
+    assert [line["move"] for line in result["lines"]] == ["e2e4", "g1f3"]
+    assert result["chosen_move"] == "e2e4"
+    assert result["configuration"]["style"] == "Balanced"
+    assert options == {"Elo": 2000, "Temperature": 0}
+
+
+def test_maia_variation_uses_the_sample_even_outside_the_returned_ranks():
+    board = chess.Board()
+    top, lower, sample = map(chess.Move.from_uci, ("e2e4", "g1f3", "d2d4"))
+
+    class Analysis:
+        multipv = [{"pv": [move], "score": chess.engine.PovScore(chess.engine.Cp(10), chess.WHITE)}
+                   for move in (top, lower)]
+        chosen = sample
+
+        def __iter__(self):
+            return iter(self.multipv)
+
+        def wait(self):
+            return SimpleNamespace(move=self.chosen)
+
+    analysis = Analysis()
+    options = {}
+    engine = SimpleNamespace(options={"MultiPV": SimpleNamespace(max=10), "Temperature": None, "TopP": None},
+                             id={"name": "Maia fixture"}, configure=options.update,
+                             analysis=lambda *args, **kwargs: nullcontext(analysis))
+    job = EngineJob()
+    job.session = EngineSession()
+    settings = SearchSettings(engine_kind="maia3", engine_id="maia3", multipv=2, maia_variation=True)
+    first = job._search_once(engine, board, settings)
+    assert first["recommendation_type"] == "Maia sampled move"
+    assert options == {"Temperature": 1, "TopP": .95}
+    assert [line["move"] for line in first["lines"]] == ["d2d4", "e2e4"]
+    assert first["lines"][0]["score"] == "—"
+    analysis.chosen = lower
+    second = job._search_once(engine, board, settings)
+    assert second["chosen_move"] == first["chosen_move"] == "d2d4"
+
+
+def test_human_variation_is_available_and_saved_across_engines(qt):
+    from chess_helper.engine_library import ENTRIES
+    window = MainWindow()
+    try:
+        assert not window.maia_variation.isChecked()
+        window.maia_variation.setChecked(True)
+        for index, entry in enumerate(ENTRIES):
+            window.engine_kind.setCurrentIndex(index)
+            assert window.maia_variation.isEnabled(), entry.label
+            assert window.search_settings().maia_variation
+            assert window.move_button.text() == "Play suggestion"
+        window.save(quiet=True)
+        window.maia_variation.setChecked(False)
+        window.restore()
+        assert window.maia_variation.isChecked()
+    finally:
+        window.close()
+
+
+def test_scored_variation_recommends_the_alternative_and_keeps_the_full_strength_evaluation(monkeypatch):
+    from chess_helper import human_variation
+    board = chess.Board()
+    preferred, alternate, answer = map(chess.Move.from_uci, ("e2e4", "d2d4", "d7d5"))
+    infos = [
+        {"pv": [preferred], "score": chess.engine.PovScore(chess.engine.Cp(30), chess.WHITE)},
+        {"pv": [alternate, answer], "score": chess.engine.PovScore(chess.engine.Cp(20), chess.WHITE)},
+    ]
+
+    class Analysis:
+        multipv = infos
+
+        def __iter__(self):
+            return iter(infos)
+
+        def wait(self):
+            return SimpleNamespace(move=preferred)
+
+    def analyze(position, limit, *, multipv):
+        assert multipv == human_variation.CANDIDATES
+        return nullcontext(Analysis())
+
+    monkeypatch.setattr(human_variation, "choose", lambda position, lines, *args, **kwargs: lines[1])
+    engine = SimpleNamespace(options={"MultiPV": SimpleNamespace(max=10)}, id={"name": "Stockfish"},
+                             configure=lambda _: None, analysis=analyze)
+    result = EngineJob()._search_once(engine, board, SearchSettings(multipv=1, maia_variation=True))
+    assert result["chosen_move"] == "d2d4"
+    assert result["evaluation"]["move"] == "e2e4"
+    assert result["lines"][0]["pv_moves"] == ["d2d4"]
+
+
+def test_single_move_variation_avoids_allowing_mate_in_one():
+    import random
+    from chess_helper.human_variation import choose
+
+    board = chess.Board()
+    for san in ("e4", "e5", "Bc4", "Nc6", "Qh5"):
+        board.push_san(san)
+    preferred = {"pv": [chess.Move.from_uci("g7g6")]}
+    sampled = {choose(board, [preferred], "tiny17", 1500, rng=random.Random(seed))["pv"][0]
+               for seed in range(100)}
+    assert len(sampled) > 1
+    for move in sampled:
+        after = board.copy()
+        after.push(move)
+        for reply in list(after.legal_moves):
+            after.push(reply)
+            assert not after.is_checkmate()
+            after.pop()
+
 
 @pytest.mark.parametrize('kind',['maia2','maia3','tiny17'])
 def test_prediction_length_changes_real_number_of_provider_calls(monkeypatch,kind):

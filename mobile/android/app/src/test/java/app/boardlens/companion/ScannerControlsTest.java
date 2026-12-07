@@ -26,9 +26,9 @@ public class ScannerControlsTest {
   var c=Robolectric.buildService(ScreenService.class).create();ScreenService s=c.get();Bitmap frame=Bitmap.createBitmap(200,200,Bitmap.Config.ARGB_8888);
   ChessPosition afterMove=new ChessPosition("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1").play("g1f3");
   set(s,"position",afterMove);
-  set(s,"capture",new Handler(Looper.getMainLooper()));set(s,"cachedFrame",frame);set(s,"searchedFrame",frame);set(s,"target",new Rect(0,0,200,200));set(s,"baseline",new int[9216]);set(s,"needsRead",false);set(s,"lastArrows",List.of("e2e4"));ScreenService.running=true;
+  set(s,"capture",new Handler(Looper.getMainLooper()));set(s,"cachedFrame",frame);set(s,"searchedFrame",frame);set(s,"target",new Rect(0,0,200,200));set(s,"baseline",new int[9216]);set(s,"needsRead",false);set(s,"recommendation",new PhoneEngine.Result((new ChessPosition(ChessPosition.START_FEN)).fen(),"fixture",List.of(new PhoneEngine.Line("e2e4",0,null,1,List.of("e2e4")))));ScreenService.running=true;
   try{s.onStartCommand(new Intent(s,ScreenService.class).setAction("REFRESH"),0,1);Shadows.shadowOf(Looper.getMainLooper()).idle();
-   assertTrue(ScreenService.running);assertNull(get(s,"target"));assertSame(frame,get(s,"cachedFrame"));assertFalse(frame.isRecycled());assertNull(get(s,"searchedFrame"));assertEquals(List.of(),get(s,"lastArrows"));assertTrue((Boolean)get(s,"needsRead"));
+   assertTrue(ScreenService.running);assertNull(get(s,"target"));assertSame(frame,get(s,"cachedFrame"));assertFalse(frame.isRecycled());assertNull(get(s,"searchedFrame"));assertNull(get(s,"recommendation"));assertTrue((Boolean)get(s,"needsRead"));
    ChessPosition retained=(ChessPosition)get(s,"position");assertNotNull("A rescan must retain the last confirmed chess state",retained);
    ChessPosition same=ChessPosition.sync(retained,afterMove.placement(),"Auto");assertEquals(afterMove.fen(),same.fen());assertFalse("Scan now must not change Black's turn to White",same.white);
    ChessPosition reply=afterMove.play("g8f6");assertEquals(reply.fen(),ChessPosition.sync(retained,reply.placement(),"Auto").fen());
@@ -36,18 +36,18 @@ public class ScannerControlsTest {
  }
  @Test public void lostBoardRejectsLateSearchResultsAndForcesNewAnalysis()throws Exception{
   var c=Robolectric.buildService(ScreenService.class).create();ScreenService s=c.get();PhoneSettings prefs=new PhoneSettings(s);prefs.p.edit().clear().putBoolean("evaluation_enabled",false).commit();
-  set(s,"settings",prefs);set(s,"overlay",new ArrowOverlay(s));set(s,"target",new Rect(0,100,512,612));set(s,"baseline",new int[9216]);set(s,"lastAnalyzedSettings","old search");set(s,"lastArrows",List.of("e2e4"));ScreenService.running=true;
+  set(s,"settings",prefs);set(s,"overlay",new ArrowOverlay(s));set(s,"target",new Rect(0,100,512,612));set(s,"baseline",new int[9216]);set(s,"lastAnalyzedSettings","old search");set(s,"recommendation",new PhoneEngine.Result((new ChessPosition(ChessPosition.START_FEN)).fen(),"fixture",List.of(new PhoneEngine.Line("e2e4",0,null,1,List.of("e2e4")))));ScreenService.running=true;
   try{
    AtomicLong generation=(AtomicLong)get(s,"generation");long old=generation.get();invoke(s,"loseTarget");assertTrue(generation.get()>old);assertEquals("",get(s,"lastAnalyzedSettings"));
    ChessPosition b=new ChessPosition("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
    Method m=ScreenService.class.getDeclaredMethod("publishMoves",PhoneEngine.Result.class,ChessPosition.class,Rect.class,boolean.class,long.class,boolean.class);m.setAccessible(true);
    m.invoke(s,new PhoneEngine.Result(b.fen(),"late",List.of(new PhoneEngine.Line("e2e4",0,null,1,List.of("e2e4")))),b,new Rect(0,100,512,612),true,old,true);
-   assertEquals(List.of(),get(s,"lastArrows"));assertNull(get(s,"target"));
+   assertNull(get(s,"recommendation"));assertNull(get(s,"target"));
   }finally{c.destroy();Shadows.shadowOf(Looper.getMainLooper()).idle();}
  }
  @Test public void unconfirmedGeometryCannotDisplayOldArrows()throws Exception{
   var c=Robolectric.buildService(ScreenService.class).create();ScreenService s=c.get();ArrowOverlay overlay=new ArrowOverlay(s);PhoneSettings p=new PhoneSettings(s);p.p.edit().clear().putBoolean("evaluation_enabled",false).commit();
-  org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);set(s,"settings",p);set(s,"overlay",overlay);set(s,"target",new Rect(0,100,512,612));set(s,"lastArrows",List.of("e2e4"));ScreenService.running=true;ScreenService.phoneVisible=false;
+  org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true);set(s,"settings",p);set(s,"position",new ChessPosition(ChessPosition.START_FEN));set(s,"overlay",overlay);set(s,"target",new Rect(0,100,512,612));set(s,"recommendation",new PhoneEngine.Result((new ChessPosition(ChessPosition.START_FEN)).fen(),"fixture",List.of(new PhoneEngine.Line("e2e4",0,null,1,List.of("e2e4")))));ScreenService.running=true;ScreenService.phoneVisible=false;
   try{invoke(s,"renderOverlay");Shadows.shadowOf(Looper.getMainLooper()).idle();assertFalse(overlay.hasArrows());
    set(s,"baseline",new int[9216]);set(s,"needsRead",false);invoke(s,"renderOverlay");Shadows.shadowOf(Looper.getMainLooper()).idle();assertTrue(overlay.hasArrows());
   }finally{c.destroy();Shadows.shadowOf(Looper.getMainLooper()).idle();}

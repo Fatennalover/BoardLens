@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
@@ -212,14 +212,16 @@ class CoachPane(ResponsiveScrollArea):
             return
         self._preview = selection
         for card in self._cards:
-            card.setChecked(card.uci == uci)
+            with QSignalBlocker(card):
+                card.setChecked(card.uci == uci)
         self.preview_changed.emit()
 
     def clear_preview(self):
         if self._preview is not None:
             self._preview = None
             for card in self._cards:
-                card.setChecked(False)
+                with QSignalBlocker(card):
+                    card.setChecked(False)
             self.preview_changed.emit()
 
     def set_guidance(self, fen, snapshot=None, *, title="", status="", perspective="", move_type="", can_suggest=False):
@@ -251,12 +253,13 @@ class CoachPane(ResponsiveScrollArea):
         preview = self.preview_for(fen)
         while len(self._cards) < len(moves):
             card = _MoveCard()
-            card.clicked.connect(lambda _, button=card: self._toggle_preview(button.uci))
+            card.toggled.connect(lambda _, button=card: self._toggle_preview(button.uci))
             self._layout.insertWidget(self._layout.count() - 1, card)
             self._cards.append(card)
         for card, move in zip(self._cards, moves):
             card.set_move(move, perspective)
-            card.setChecked(preview is not None and card.uci == preview["uci"])
+            with QSignalBlocker(card):
+                card.setChecked(preview is not None and card.uci == preview["uci"])
             card.show()
         for card in self._cards[len(moves):]:
             card.hide()

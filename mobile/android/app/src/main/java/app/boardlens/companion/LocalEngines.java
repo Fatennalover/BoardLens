@@ -52,33 +52,26 @@ final class LocalEngines implements AutoCloseable {
 
  private PhoneEngine.Result one(Context c,ChessPosition board,PhoneSettings settings,String id,boolean eval,PhoneEngine.Update update)throws Exception{
   if(cancelled)throw new CancellationException();EngineCatalog.Entry engine=EngineCatalog.get(id);selectBackend(engine);
-  if(engine.maia())return maia.search(c,board,engine.id(),settings.rating(),eval?1:settings.moves(),settings.threads()).result();
+  if(engine.maia())return maia.search(c,board,engine.id(),settings.rating(),eval?1:settings.moves(),
+          settings.threads(),!eval&&settings.humanVariation()).result();
   if(engine.tiny())return tiny.search(board,engine.id(),Math.max(50,Math.round(settings.seconds()*1000)));
   return stockfish.search(c,board,settings,eval,update,engine.id());
  }
  PhoneEngine.Result recommend(Context c, ChessPosition board, PhoneSettings settings,
                              BooleanSupplier current, RecommendationUpdate update) throws Exception {
-  return analyze(c, board, settings, current, update, false);
- }
-
- PhoneEngine.Result coach(Context c, ChessPosition board, PhoneSettings settings,
-                          BooleanSupplier current, RecommendationUpdate update) throws Exception {
-  return analyze(c, board, settings, current, update, true);
- }
-
- private PhoneEngine.Result analyze(Context c, ChessPosition board, PhoneSettings settings,
-                                    BooleanSupplier current, RecommendationUpdate update, boolean coach) throws Exception {
   cancelled = false;
   ensureCurrent(current);
-  long start = clock.getAsLong();
-  String id = EngineCatalog.get(settings.engine()).id();
-  boolean styled = !settings.style().equals("Balanced") && EngineCatalog.get(id).kind().equals("stockfish");
-  PhoneSettings limits = styled ? settings.override(Map.of("moves", Math.max(3, settings.moves()))) : settings;
-  PhoneEngine.Result root = one(c, board, limits, id, false, update == null || styled ? null : result -> {
+  EngineCatalog.Entry engine = EngineCatalog.get(settings.engine());
+  String id = engine.id();
+  boolean styled = !settings.style().equals("Balanced") && engine.kind().equals("stockfish");
+  PhoneSettings limits = recommendationLimits(settings, engine, styled ? 3 : 1);
+  boolean vary = settings.humanVariation();
+  PhoneEngine.Result root = one(c, board, limits, id, false, update == null || styled || vary ? null : result -> {
    if (!cancelled && current.getAsBoolean()) update.result(result, false);
   });
   ensureCurrent(current);
-  if (styled) root = styleChoices(board, root, settings.style(), settings.moves());
+  if (styled) root = styleChoices(board, root, settings.style(), vary ? limits.moves() : settings.moves());
+  if (vary) root = varied(board, root, settings, engine);
   if (update != null) update.result(root, true);
   int length = settings.predictionPlies();
   if (!settings.predict() || length < 2 || root.lines().isEmpty()) return root;
@@ -93,10 +86,6 @@ final class LocalEngines implements AutoCloseable {
    positions.add(end);
   }
   long deadline = clock.getAsLong() + (long)(settings.predictionSeconds() * 1_000_000_000L);
-  if (!coach && EngineCatalog.get(id).policy()) {
-   // The mobile live policy setting is a total budget, including its first inference.
-   deadline = Math.min(deadline, start + (long)(settings.seconds() * 1_000_000_000L));
-  }
   for (int ply = 2; ply <= length; ply++) {
    List<Integer> available = new ArrayList<>();
    for (int index = 0; index < lines.size(); index++) {
@@ -111,8 +100,10 @@ final class LocalEngines implements AutoCloseable {
     PhoneEngine.Line line = lines.get(index);
     float slice = Math.max(.05f, remaining / 1_000_000_000f / remainingLines);
     try {
-     PhoneEngine.Result reply = one(c, next, settings.continuation(slice), id, false, null);
+     PhoneSettings continuation = settings.continuation(slice);
+     PhoneEngine.Result reply = one(c, next, recommendationLimits(continuation, engine, 1), id, false, null);
      ensureCurrent(current);
+     if (vary) reply = varied(next, reply, continuation, engine);
      if (!reply.lines().isEmpty()) {
       List<String> path = new ArrayList<>(line.pv());
       positions.set(index, extend(next, reply.lines().get(0), path, length));
@@ -127,6 +118,25 @@ final class LocalEngines implements AutoCloseable {
    }
   }
   return new PhoneEngine.Result(root.fen(), root.provider(), List.copyOf(lines));
+ }
+
+ private static PhoneSettings recommendationLimits(PhoneSettings settings, EngineCatalog.Entry engine, int minimum) {
+  if (settings.humanVariation() && !engine.maia() && !engine.tiny()) minimum = HumanVariation.CANDIDATES;
+  return minimum > settings.moves() ? settings.override(Map.of("moves", minimum)) : settings;
+ }
+
+ private static PhoneEngine.Result varied(ChessPosition board, PhoneEngine.Result result,
+                                          PhoneSettings settings, EngineCatalog.Entry engine) {
+  if (result.lines().isEmpty()) return result;
+  var selected = engine.maia() ? result.lines().get(0)
+      : HumanVariation.choose(board, result.lines(), engine.id(), settings.rating(), engine.policy());
+  var lines = new ArrayList<PhoneEngine.Line>();
+  lines.add(withVariation(selected, List.of(selected.move())));
+  for (var line : result.lines()) {
+   if (lines.size() >= settings.moves()) break;
+   if (!line.move().equals(selected.move())) lines.add(withVariation(line, List.of(line.move())));
+  }
+  return new PhoneEngine.Result(result.fen(), result.provider(), List.copyOf(lines));
  }
 
  private void ensureCurrent(BooleanSupplier current) {

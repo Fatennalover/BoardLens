@@ -115,7 +115,8 @@ final class PhoneRemote {
             .put("rating", settings.p.getInt("rating", 1500))
             .put("predict", settings.predict())
             .put("prediction_plies", settings.predictionPlies())
-            .put("prediction_seconds", settings.predictionSeconds());
+            .put("prediction_seconds", settings.predictionSeconds())
+            .put("maia_variation", settings.humanVariation());
     api("api/command", new JSONObject().put("command", "analyze_phone").put("data", payload));
     long until = System.currentTimeMillis() + 180000;
     String last = "", lastEval = "";

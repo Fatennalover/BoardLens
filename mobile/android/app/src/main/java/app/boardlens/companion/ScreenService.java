@@ -19,6 +19,7 @@ import java.util.concurrent.*;
  */
 public final class ScreenService extends Service {
   static final String OPEN_FLOATING_EXTRA = "open_floating_menu";
+  static final String FLOATING_ANALYSIS_EXTRA = "floating_analysis";
   static volatile long frames = 0, reads = 0;
   static volatile long lastFrameAt, lastBoardAt;
   static volatile int captureWidth, captureHeight;
@@ -54,9 +55,12 @@ public final class ScreenService extends Service {
     if(!visible&&s!=null&&s.capture!=null){s.capture.post(s::requestTick);s.main.post(s::syncFloatingControls);}
   }
 
-  static void openFloatingMenu() {
+  static void openFloatingMenu(FloatingControls.Analysis analysis) {
     ScreenService service = active;
-    if (service != null && service.floatingControls != null) service.floatingControls.open();
+    if (service != null && service.floatingControls != null) {
+      if (analysis == null) service.floatingControls.open();
+      else service.floatingControls.open(analysis);
+    }
   }
 
   static void changed() {
@@ -81,13 +85,15 @@ public final class ScreenService extends Service {
   private ArrowOverlay overlay;
   private FloatingControls floatingControls;
   private boolean controlsOccluding;
+  private ChessPosition controlsPosition;
+  private boolean controlsWhiteBottom;
   private Rect controlsBoard;
   private volatile long controlsMovedAt;
   private PhoneSettings settings;
   private volatile boolean gameEnded;
   private boolean turnKnown;
   private String gameEndReason="";
-  static void visibleGameEnd(String reason){ScreenService s=active;if(s==null||s.capture==null)return;s.capture.post(()->{if(!running||s.position==null||(s.target==null&&SystemClock.elapsedRealtime()-lastBoardAt>8000)||phoneVisible)return;s.gameEnded=true;s.gameEndReason=reason;s.generation.incrementAndGet();s.moves.cancel();s.evaluator.cancel();s.extraEngines.cancel();s.lastArrows=Collections.emptyList();status="Game over · "+reason;suggestion="Game ended";s.main.post(()->s.overlay.clear());s.notifyStatus(status);changed();});}
+  static void visibleGameEnd(String reason){ScreenService s=active;if(s==null||s.capture==null)return;s.capture.post(()->{if(!running||s.position==null||(s.target==null&&SystemClock.elapsedRealtime()-lastBoardAt>8000)||phoneVisible)return;s.gameEnded=true;s.gameEndReason=reason;s.generation.incrementAndGet();s.moves.cancel();s.evaluator.cancel();s.extraEngines.cancel();s.recommendation=null;status="Game over · "+reason;suggestion="Game ended";s.publishAnalysisPosition(null);s.main.post(()->s.overlay.clear());s.notifyStatus(status);changed();});}
 
   private final android.content.SharedPreferences.OnSharedPreferenceChangeListener preferenceListener=(p,key)->preferenceChanged(key);
   private volatile Rect target;
@@ -110,10 +116,8 @@ public final class ScreenService extends Service {
   private int[] annotatedFrame;
   private long blankSince=-1;
   private String notificationText="Scan now to refresh · Stop to end sharing";
-  private volatile List<String> lastArrows = Collections.emptyList();
+  private volatile PhoneEngine.Result recommendation;
   private final ArrowEngines extraEngines=new ArrowEngines();
-  private volatile List<Integer> lastArrowColors=List.of();
-  private volatile List<Integer> lastArrowPlies=List.of();
   private final LocalEngines moves = new LocalEngines(), evaluator = new LocalEngines();
   private final LatestWorkQueue moveWorker = new LatestWorkQueue("BoardLens-moves"),
       evalWorker = new LatestWorkQueue("BoardLens-evaluation");
@@ -132,6 +136,7 @@ public final class ScreenService extends Service {
     }
     if(PhoneSettings.SCREEN_ARROWS.equals(key)||"screen_evaluation".equals(key)||"evaluation_position".equals(key)||"evaluation_x".equals(key)||"evaluation_y".equals(key)||"evaluation_vertical".equals(key)){renderOverlay();changed();return;}
     if("evaluation_enabled".equals(key)&&!settings.evaluationEnabled()){evaluator.cancel();evalWorker.submit(evaluator::close);evaluation="Evaluation off";evaluationBadge="Off";renderOverlay();changed();}
+    if("predict".equals(key)||"prediction_plies".equals(key)||"onlyMine".equals(key))renderOverlay();
     if(capture!=null){capture.removeCallbacks(settingsTask);capture.postDelayed(settingsTask,80);}
   }
   void modelReady(String key){
@@ -156,8 +161,9 @@ public final class ScreenService extends Service {
       if(!settings.turn().equals(lastTurn)&&!settings.turn().equals("Auto"))position=null;
       lastTurn=settings.turn();lastOrientation=settings.orientation();baseline=null;confirmation.clear();needsRead=true;requestTick();return;
     }
-    if(position!=null&&target!=null){
-      lastAnalyzedSettings=key;pinned=null;displayedFen="";displayedMove="";lastArrows=Collections.emptyList();
+    if(!gameEnded&&position!=null&&target!=null){
+      lastAnalyzedSettings=key;
+      pinned=settings.lockMove()?recommendation:null;
       analyze(position,new Rect(target),bottom);
     }
   }
@@ -247,7 +253,10 @@ public final class ScreenService extends Service {
               null,
               capture);
       running = true;
-      if (intent.getBooleanExtra(OPEN_FLOATING_EXTRA, false)) floatingControls.open();
+      if (intent.getBooleanExtra(OPEN_FLOATING_EXTRA, false)) {
+        String analysis = intent.getStringExtra(FLOATING_ANALYSIS_EXTRA);
+        openFloatingMenu(analysis == null ? null : FloatingControls.Analysis.valueOf(analysis));
+      }
       syncFloatingControls();
       status = "Reading screen · open a supported chessboard";
       changed();
@@ -298,7 +307,7 @@ public final class ScreenService extends Service {
     generation.incrementAndGet();
     moves.cancel();
     evaluator.cancel();
-    lastArrows = Collections.emptyList();
+    recommendation = null;
     if (overlay != null) overlay.clear();
     status = "Refreshing · return to the board";
     suggestion="Waiting for a fresh board read";
@@ -341,6 +350,16 @@ public final class ScreenService extends Service {
     if (Objects.equals(area, controlsBoard)) return;
     controlsBoard = area;
     main.post(() -> { if (floatingControls != null) floatingControls.setBoard(area); });
+  }
+
+  private void publishAnalysisPosition(ChessPosition board) {
+    boolean whiteBottom = bottom;
+    if (controlsPosition == board && controlsWhiteBottom == whiteBottom) return;
+    controlsPosition = board;
+    controlsWhiteBottom = whiteBottom;
+    main.post(() -> {
+      if (running && floatingControls != null) floatingControls.setAnalysisPosition(board, whiteBottom);
+    });
   }
 
   private boolean blockOccludedRead(Rect area) {
@@ -389,7 +408,8 @@ public final class ScreenService extends Service {
     extraEngines.cancel();
     target=null;targetGeometry=null;baseline=null;annotatedFrame=null;confirmation.clear();needsRead=true;
     publishControlsBoard(null);
-    lastArrows=Collections.emptyList();pinned=null;displayedFen="";displayedMove="";lastAnalyzedSettings="";
+    publishAnalysisPosition(null);
+    recommendation=null;pinned=null;displayedFen="";displayedMove="";lastAnalyzedSettings="";
     main.post(()->{if(overlay!=null)overlay.clear();});
   }
 
@@ -426,14 +446,10 @@ public final class ScreenService extends Service {
     if(rect==null)return;
     main.post(()->{if(token!=generation.get())return;if(!running||gameEnded||phoneVisible||needsRead||baseline==null||controlsOverlap(rect)){overlay.clear();return;}if(latest!=target)return;List<String> arrows=new ArrayList<>();List<Integer> colors=new ArrayList<>();List<Integer> plies=new ArrayList<>();
       if(settings.arrows()){
-        arrows.addAll(lastArrows);colors.addAll(lastArrowColors);
-        if(colors.size()!=arrows.size())colors.clear();
-        int mainColor = android.graphics.Color.parseColor(settings.mainColor());
-        while(colors.size()<arrows.size())colors.add(mainColor);
-        if (lastArrowPlies.size()==arrows.size()) plies.addAll(lastArrowPlies);
-        while (plies.size()<arrows.size()) plies.add(0);
-        if (!colors.isEmpty() && plies.get(0)==0) colors.set(0,mainColor);
         if(position!=null&&(!settings.onlyMine()||position.white==orientation)){
+          for (var arrow : PhoneMoveHints.arrows(position, recommendation, settings, orientation)) {
+            arrows.add(arrow.move()); colors.add(arrow.color()); plies.add(arrow.ply());
+          }
           for(var a:extraEngines.arrows(settings)){
             arrows.add(a.move());colors.add(a.color());plies.add(0);
           }
@@ -445,7 +461,12 @@ public final class ScreenService extends Service {
           turnKnown&&settings.screenEvaluation()&&settings.evaluationEnabled()&&hasEvaluationValue,
           evaluationBadge, whiteShare, settings.evaluationPosition());});
   }
-  private void restoreArrows(){if((settings.arrows()&&(!lastArrows.isEmpty()||extraEngines.hasArrows())&&!overlay.hasArrows())||(settings.screenEvaluation()&&settings.evaluationEnabled()&&!overlay.hasEvaluation()))renderOverlay();}
+  private void restoreArrows() {
+    boolean showingMoves = position != null && (!settings.onlyMine() || position.white == bottom);
+    if ((showingMoves && settings.arrows() && (recommendation != null || extraEngines.hasArrows())
+        && !overlay.hasArrows()) || (settings.screenEvaluation() && settings.evaluationEnabled()
+        && !overlay.hasEvaluation())) renderOverlay();
+  }
   private void requestTick(){
     if(!running||reader==null||capture==null)return;
     capture.removeCallbacks(tickTask);capture.postDelayed(tickTask,Math.max(0,24-(SystemClock.elapsedRealtime()-lastTick)));
@@ -616,6 +637,7 @@ public final class ScreenService extends Service {
       fen = position.fen();
       trackedWhiteBottom = bottom;
       trackedPosition = position;
+      publishAnalysisPosition(turnKnown && !gameEnded ? position : null);
       if (changedPosition || orientationChanged || lastScannedBoard == null)
         lastScannedBoard = new PracticeSnapshot(position, bottom);
       baseline = fingerprint(frame, target);annotatedFrame=null;needsRead=false;
@@ -632,11 +654,11 @@ public final class ScreenService extends Service {
               + " to move"
               + (turnKnown ? "" : " · Select White or Black in settings");
       changed();
-      if(gameEnded){status="Game over · "+gameEndReason;lastArrows=Collections.emptyList();main.post(()->overlay.clear());changed();return;}
+      if(gameEnded){status="Game over · "+gameEndReason;recommendation=null;main.post(()->overlay.clear());changed();return;}
       if (changedPosition || orientationChanged || !key.equals(lastAnalyzedSettings)) {
         lastAnalyzedSettings = key;
         pinned=null;displayedFen="";displayedMove="";
-        lastArrows = Collections.emptyList();
+        recommendation = null;
         analyze(position, new Rect(target), bottom);
       } else restoreArrows();
 
@@ -680,7 +702,7 @@ public final class ScreenService extends Service {
       extraEngines.cancel();
       suggestion="Confirm the side to move in settings";
       evaluation=settings.evaluationEnabled()?"Waiting for the side to move":"Evaluation off";
-      lastArrows=Collections.emptyList();
+      recommendation=null;
       renderOverlay();changed();return;
     }
     suggestion = EngineCatalog.get(settings.engine()).maia()?"Starting "+EngineCatalog.get(settings.engine()).name()+"…":"Thinking…";
@@ -692,7 +714,7 @@ public final class ScreenService extends Service {
 
       boolean check=board.inCheck(board.white);suggestion=check?"Checkmate":"Draw · no legal moves";
       evaluation=check?(board.white?"Black wins by checkmate":"White wins by checkmate"):"Stalemate";
-      hasEvaluationValue=true;whiteShare=check?(board.white?0:1):.5f;evaluationBadge=check?"Mate":"Draw";lastArrows=Collections.emptyList();
+      hasEvaluationValue=true;whiteShare=check?(board.white?0:1):.5f;evaluationBadge=check?"Mate":"Draw";recommendation=null;
       status="Game over · "+suggestion;notifyStatus(status);renderOverlay();changed();return;
     }
     if(capture!=null)extraEngines.request(this,board,jobSettings,capture,this::renderOverlay);
@@ -768,57 +790,40 @@ public final class ScreenService extends Service {
     PhoneEngine.Line first = result.lines().get(0);
     if (settings.steady()
         && !finished
-        && !lastArrows.isEmpty()
+        && (!settings.onlyMine() || board.white == whiteBottom)
+        && recommendation != null
         && displayedFen.equals(result.fen())
-        && result.lines().size() <= lastArrows.size()
+        && result.lines().size() <= recommendation.lines().size()
         && !displayedMove.equals(first.move())) return;
     displayedFen = result.fen();
     displayedMove = first.move();
     StringBuilder text = new StringBuilder();
-    List<String> arrows = new ArrayList<>();
-    List<Integer> arrowColors = new ArrayList<>();
-    List<Integer> arrowPlies = new ArrayList<>();
     int rank = 0;
+    boolean showMoves = !settings.onlyMine() || board.white == whiteBottom;
+    if (!showMoves && settings.predict() && settings.predictionPlies() > 1) {
+      var path = PhoneMoveHints.variation(board, first, 2);
+      if (path.size() == 2) {
+        text.append("Waiting for opponent. If ").append(board.simple(path.get(0))).append(":\n")
+            .append(board.play(path.get(0)).simple(path.get(1))).append(" · predicted only");
+      }
+    }
     for (PhoneEngine.Line line : result.lines()) {
-      if (settings.onlyMine() && board.white != whiteBottom) {
-        // Future replies are conditional; never draw them as a current move.
-        if(rank==0&&settings.predict()&&line.pv().size()>1){
-          ChessPosition next=board.play(line.move());String reply=line.pv().get(1);
-          if(next.legal().contains(reply)){text.append("Waiting for opponent. If ").append(board.simple(line.move())).append(":\n").append(next.simple(reply)).append(" · predicted only");rank++;}
-        }
-        continue;
-      }
-      if(!board.legal().contains(line.move()))continue;
+      if (!showMoves || rank >= settings.moves()) break;
+      if (!board.legal().contains(line.move())) continue;
       text.append(++rank).append(". ").append(board.simple(line.move())).append('\n');
-      boolean predict = settings.predict() && settings.predictionPlies() > 1;
-      boolean drawLine = rank == 1 && predict && !settings.onlyMine() && line.pv().size() > 1;
-      if (!drawLine) {
-        arrows.add(line.move());
-        arrowColors.add(Color.parseColor(settings.arrowColor(rank - 1)));
-        arrowPlies.add(0);
-      }
-      if (predict && line.pv().size() > 1) {
-        ChessPosition next = board;
-        int limit = Math.min(settings.predictionPlies(), line.pv().size());
+      if (settings.predict() && settings.predictionPlies() > 1) {
+        var path = PhoneMoveHints.variation(board, line, settings.predictionPlies());
         StringJoiner continuation = new StringJoiner(" → ");
-        for (int index = 0; index < limit; index++) {
-          String move = line.pv().get(index);
-          if (!next.legal().contains(move)) break;
-          continuation.add(next.simple(move));
+        ChessPosition next = board;
+        for (String move : path) {
+          continuation.add(next.notation(move));
           next = next.play(move);
-          if (drawLine) {
-            arrows.add(move);
-            arrowColors.add(Color.HSVToColor(new float[]{(265 + index * 137) % 360, .52f, 1f}));
-            arrowPlies.add(index + 1);
-          }
         }
-        text.append("Line: ").append(continuation).append('\n');
+        if (path.size() > 1) text.append("Line · ").append(continuation).append('\n');
       }
     }
     if(token!=generation.get()||!running)return;
-    lastArrowColors=List.copyOf(arrowColors);
-    lastArrowPlies=List.copyOf(arrowPlies);
-    lastArrows = List.copyOf(arrows);
+    recommendation = result;
     suggestion = text.length() == 0 ? "Waiting for your turn" : text.toString().trim()+(finished?"":"\nThinking…");
     changed();
     if(token==generation.get())renderOverlay();
@@ -842,7 +847,7 @@ public final class ScreenService extends Service {
     moveWorker.close(moves::close);
     evalWorker.close(evaluator::close);
     main.removeCallbacksAndMessages(null);
-    if (floatingControls != null) floatingControls.show(false);
+    if (floatingControls != null) floatingControls.dispose();
     if (overlay != null) overlay.remove();
     if (capture != null) {
       capture.removeCallbacksAndMessages(null);

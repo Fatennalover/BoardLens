@@ -19,6 +19,52 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35, application = Application.class)
 public final class FloatingControlsTest {
+  @Test public void coachAndAdvantageOpenInsideTheSameLiveMenu() {
+    Application context = RuntimeEnvironment.getApplication();
+    ShadowSettings.setCanDrawOverlays(false);
+    PhoneSettings settings = new PhoneSettings(context);
+    settings.p.edit().clear().commit();
+    FrameLayout browser = new FrameLayout(context);
+    browser.layout(0, 0, 700, 1000);
+    View board = new View(context);
+    browser.addView(board);
+    FloatingControls controls = new FloatingControls(context, settings, new FloatingControls.Actions() {
+      public void scan() { fail("Analysis pages must keep the current capture"); }
+      public void stop() { fail("Analysis pages must keep tracking"); }
+      public void geometryChanged() {}
+    }, browser);
+    try {
+      controls.show(true);
+      controls.open();
+      View panel = browser.getChildAt(1);
+      assertTrue(withText(panel, "Coach").performClick());
+      assertNotNull(withText(panel, "Scan or open a board to get suggestions."));
+      assertTrue(withText(panel, "Coach settings").performClick());
+      assertNotNull(withText(panel, "Suggestions"));
+      assertTrue(withText(panel, "‹ Back").performClick());
+      assertTrue(withText(panel, "‹ Back").performClick());
+
+      assertTrue(withText(panel, "Move advantage").performClick());
+      assertNotNull(withText(panel, "Waiting for a playable position."));
+      assertTrue(withText(panel, "Scoring settings").performClick());
+      assertTrue(withText(panel, "Scoring engine · Stockfish").performClick());
+      assertTrue(controls.expanded());
+      assertSame(board, browser.getChildAt(0));
+      assertSame(panel, browser.getChildAt(1));
+      assertNull(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog());
+    } finally {
+      controls.dispose();
+      settings.p.edit().clear().commit();
+    }
+  }
+
+  private static View withText(View root, String label) {
+    ArrayList<View> matches = new ArrayList<>();
+    root.findViewsWithText(matches, label, View.FIND_VIEWS_WITH_TEXT);
+    return matches.stream().filter(view -> view instanceof android.widget.TextView text
+        && label.contentEquals(text.getText())).findFirst().orElse(null);
+  }
+
   @Test public void browserMenuWorksInItsOwnViewWithoutOverlayPermission() {
     Application context = RuntimeEnvironment.getApplication();
     ShadowSettings.setCanDrawOverlays(false);

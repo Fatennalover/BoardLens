@@ -20,7 +20,14 @@ def begin(app,window,path):
         fixture=Path(__file__).parent.parent/'tests/fixtures/chesscom-italian-white.png';read=Recognizer().scan(cv2.imread(str(fixture)))
         assert read is not None,'Bundled board model did not recognize the fixture'
         report['recognized_fen']=position_from_read(read)[0].board_fen()
-        window.source.setCurrentIndex(0);window.seconds.setValue(.15);window.threads.setValue(1);window.new_game();window.suggest()
+        window.source.setCurrentIndex(0);window.seconds.setValue(.15);window.threads.setValue(1)
+        window.new_game()
+        window.maia_variation.setChecked(True)
+        window.predict_continuations.setChecked(True)
+        window.prediction_plies.setValue(4)
+        window.prediction_seconds.setValue(5)
+        assert window.move_button.text() == 'Play suggestion'
+        window.suggest()
     except Exception as error:report['error']=str(error)
     timer=QTimer(window)
     def finish():
@@ -28,6 +35,16 @@ def begin(app,window,path):
         if not report.get('error') and not ready and time.monotonic()-started<60:return
         if ready:
             result=window.result;move=chess.Move.from_uci(result['lines'][0]['move']);report.update(move=move.uci(),legal_move=move in window.tracker.board.legal_moves,engine=result['engine'])
+            try:
+                assert result.get('recommendation_type') == 'Human variation', 'Human variation did not reach Stockfish'
+                position = window.tracker.board.copy()
+                variation = result['lines'][0]['pv_moves']
+                assert len(variation) == 4, 'Look ahead did not complete all four plies'
+                for uci in variation:
+                    position.push_uci(uci)
+                report['human_variation'] = {'enabled': True, 'plies': len(variation)}
+            except Exception as error:
+                report['error'] = f'Human variation self-test: {error}'
             if sys.platform=='darwin' and os.environ.get('BOARDLENS_VERIFY_EVAL_OVERLAY'):
                 try:
                     from AppKit import NSWorkspace

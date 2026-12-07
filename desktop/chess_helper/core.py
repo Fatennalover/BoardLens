@@ -300,3 +300,4 @@ class SearchSettings:
     predict_continuations: bool = True
     prediction_plies: int = 3
     prediction_seconds: float = 3.0
+    maia_variation: bool = False
