@@ -276,11 +276,30 @@ def test_lookahead_is_available_from_board_toolbar(qt):
                 assert container.rect().contains(window.lookahead_button.geometry())
                 assert preceding.geometry().right() < window.lookahead_button.geometry().left()
 
-        window.lookahead_button.click()
-        assert window.settings_dialog.isVisible()
-        assert window.settings_tabs.currentWidget() is window.engine_settings_page
-        assert window.prediction_plies.isVisible()
-        assert window.prediction_seconds.isVisible()
+            for length in (4, 6):
+                board_page = window.workspace_stack.currentWidget()
+                window.lookahead_button.click()
+                assert window.lookahead_dialog.isVisible()
+                assert qt.activeModalWidget() is None
+                assert not window.settings_dialog.isVisible()
+                assert window.workspace_stack.currentWidget() is board_page
+                for control in (window.predict_continuations, window.prediction_plies,
+                                window.prediction_seconds, window.lookahead_color,
+                                window.lookahead_my_numbers):
+                    assert window.lookahead_dialog.isAncestorOf(control)
+                    assert control.isVisible()
+                window.prediction_plies.setValue(length)
+                window.lookahead_dialog.accept()
+                assert not window.lookahead_dialog.isVisible()
+                assert window.prediction_group.isAncestorOf(window.prediction_plies)
+
+            window.lookahead_button.click()
+            window.open_engine_settings()
+            assert not window.lookahead_dialog.isVisible()
+            assert window.settings_tabs.currentWidget() is window.engine_settings_page
+            assert window.prediction_plies.isVisible()
+            assert window.prediction_plies.value() == 6
+            window.settings_dialog.hide()
     finally:
         window.close()
 
@@ -344,3 +363,30 @@ def test_refreshing_lookahead_extends_the_same_recommendation_after_a_cold_model
     result = job._search(None, board, SearchSettings(engine_kind="maia3", prediction_plies=6))
     assert calls == [3, 4, 5]
     assert result["lines"][0]["pv_moves"] == moves
+
+
+def test_four_to_six_shares_reply_time_across_both_missing_moves(monkeypatch):
+    from chess_helper import engine
+
+    board = chess.Board()
+    job = EngineJob()
+    moves = list(map(chess.Move.from_uci, ("e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6")))
+    job.previous_recommendation = summarize(board, [{"pv": moves[:4]}], "Fixture", allow_unscored=True)
+    now = 0.
+    slices = []
+    updates = []
+    job.on_update = updates.append
+
+    def search_once(_, position, limits):
+        nonlocal now
+        slices.append(limits.seconds)
+        now += limits.seconds + .005
+        return summarize(position, [{"pv": [moves[position.ply()]]}], "Fixture", allow_unscored=True)
+
+    monkeypatch.setattr(engine.time, "monotonic", lambda: now)
+    monkeypatch.setattr(job, "_search_once", search_once)
+    result = job._search(None, board, SearchSettings(seconds=1., prediction_plies=6, prediction_seconds=.3))
+    assert slices == pytest.approx([.15, .145])
+    assert [len(update["lines"][0]["pv_moves"]) for update in updates] == [4]
+    assert result["lines"][0]["pv_moves"] == [move.uci() for move in moves]
+    assert not result["prediction"]["budget_exhausted"]

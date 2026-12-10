@@ -31,7 +31,7 @@ from .live import LiveWorker
 from .multiboard import MultiBoards
 from .phone import PhoneCompanion
 from . import engine_config,engine_library
-from .hints import LiveHintFilter, merge_locked_suggestions
+from .hints import LiveHintFilter, merge_locked_suggestions, ready_to_lock
 from .recognition import Recognizer, position_from_read
 from .overlay import BoardOverlay, COACH_PREVIEW_COLOR, COACH_REPLY_COLOR, DEFAULT_OVERLAP_COLOR
 from .foreground import foreground_kind
@@ -402,6 +402,8 @@ class MainWindow(QMainWindow):
         self.refresh_coach()
 
     def open_settings(self):
+        if self.lookahead_dialog.isVisible():
+            self.lookahead_dialog.reject()
         if not self._compact:
             self.workspace_stack.setCurrentWidget(self.settings_page)
             self.settings_tabs.setFocus()
@@ -417,9 +419,19 @@ class MainWindow(QMainWindow):
         self.engine_kind.setFocus()
 
     def open_lookahead_settings(self):
-        self.open_engine_settings()
-        self.engine_settings_page.ensureWidgetVisible(self.prediction_group)
-        self.predict_continuations.setFocus()
+        if not self.lookahead_dialog.isVisible():
+            self.lookahead_dialog.layout().insertWidget(0, self.prediction_controls)
+            self.prediction_group.hide()
+            self.prediction_controls.show()
+        self.lookahead_dialog.show()
+        self.lookahead_dialog.raise_()
+        self.lookahead_dialog.activateWindow()
+        self.prediction_plies.setFocus()
+
+    def restore_lookahead_controls(self):
+        self.prediction_group.layout().addWidget(self.prediction_controls)
+        self.prediction_controls.show()
+        self.prediction_group.show()
 
     def arrange_position_controls(self):
         editable = self.editable_position
@@ -1081,9 +1093,14 @@ class MainWindow(QMainWindow):
         self.early_suggestions.toggled.connect(self.visual_settings_changed)
         eng.addWidget(self.early_suggestions)
         self.prediction_group = QGroupBox("Look ahead")
-        prediction_form=QFormLayout(self.prediction_group);prediction_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        prediction_home = QVBoxLayout(self.prediction_group)
+        self.prediction_controls = QWidget()
+        prediction_home.addWidget(self.prediction_controls)
+        prediction_form = QFormLayout(self.prediction_controls)
+        prediction_form.setContentsMargins(0, 0, 0, 0)
+        prediction_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.predict_continuations=QCheckBox('Predict replies');self.predict_continuations.setChecked(True);self.predict_continuations.toggled.connect(self.prediction_controls_changed);prediction_form.addRow(self.predict_continuations)
-        self.prediction_plies=QSpinBox();self.prediction_plies.setRange(1,MAX_LOOKAHEAD_PLIES);self.prediction_plies.setValue(3);self.prediction_plies.setSuffix(' moves');self.prediction_plies.setKeyboardTracking(False)
+        self.prediction_plies=QSpinBox();self.prediction_plies.setRange(1,MAX_LOOKAHEAD_PLIES);self.prediction_plies.setValue(3);self.prediction_plies.setSuffix(' moves')
         self.prediction_plies.setToolTip("Each move by either side counts as one. The suggested move is included.")
         self.prediction_seconds=QDoubleSpinBox();self.prediction_seconds.setRange(.1,60);self.prediction_seconds.setValue(3);self.prediction_seconds.setSingleStep(.1);self.prediction_seconds.setSuffix(' s');self.prediction_seconds.setKeyboardTracking(False)
         self.prediction_seconds.setToolTip("Time allowed for extra moves after the initial suggestion. A model prediction already in progress can finish after this budget.")
@@ -1295,7 +1312,12 @@ class MainWindow(QMainWindow):
         self.board_stack.addWidget(self.empty_panel)
         mid.addWidget(self.board_stack,1)
         self.lookahead_button = self._button("Look ahead…", self.open_lookahead_settings, options)
-        self.lookahead_button.setToolTip("Set the predicted line length, reply time, and arrow numbering.")
+        self.lookahead_button.setToolTip("Set the predicted line length, reply time, arrow color, and numbering.")
+        self.lookahead_dialog = QDialog(self)
+        self.lookahead_dialog.setWindowTitle("Look ahead")
+        lookahead_layout = QVBoxLayout(self.lookahead_dialog)
+        self._button("Done", self.lookahead_dialog.accept, lookahead_layout)
+        self.lookahead_dialog.finished.connect(self.restore_lookahead_controls)
         for index in range(options.count()):
             options.setStretch(index, 1)
         self.predicted_line = QLabel()
@@ -2554,17 +2576,23 @@ class MainWindow(QMainWindow):
             path = self.analysis_command()
             if self.job and from_poll:
                 return
-            previous = self.displayed_result(self.result) if prediction_only else None
+            # A live read can resume after an interruption while the same board is still on screen.
+            # Only reuse analysis that still belongs to that position.
+            previous = self.displayed_result(self.result) if prediction_only or (from_poll and self.result) else None
             self.invalidate(preserve_eval=True, keep_result=True)
             self.last_requested_fen = board.fen()
             self.job = job = EngineJob()
             job.session = self.engine_session
-            if previous and previous.get('fen') == board.fen() and not previous.get('provisional'):
+            if (previous and previous.get('fen') == board.fen()
+                    and (previous.get('primary_complete') or not previous.get('provisional'))):
                 job.previous_recommendation = deepcopy(previous)
             generation = self.generation
             job.on_update=lambda result:self.engine_signals.progress.emit(generation,result)
             settings = self.search_settings()
-            self.status(f"Thinking for {'White' if board.turn else 'Black'} · {self.limit_label.text()}. STOP cancels.")
+            if job.previous_recommendation and settings.predict_continuations:
+                self.status(f"Updating Look ahead to {settings.prediction_plies} moves…")
+            else:
+                self.status(f"Thinking for {'White' if board.turn else 'Black'} · {self.limit_label.text()}. STOP cancels.")
             self.refresh_coach()
             def work():
                 try:
@@ -2630,7 +2658,7 @@ class MainWindow(QMainWindow):
         self.eval_label.setText(f"{evaluation['provider']} · {score_text} for {perspective} · {evaluation['advantage']}")
         move_result=self.displayed_result(result)
         lead=move_result['lines'][0]
-        locked=self.stick_to_move.isChecked()
+        locked=self.stick_to_move.isChecked() and self._pinned_result is not None
         side = "White" if self.tracker.board.turn else "Black"
         other = "Black" if self.tracker.board.turn else "White"
         show_current,show_other = self.allowed_colors()
@@ -2701,7 +2729,12 @@ class MainWindow(QMainWindow):
             self._pinned_result=None
         if self._pinned_result is None and result and result.get('fen')==fen:
             shown=self.hint_filter.displayed
-            self._pinned_result=deepcopy(shown if shown and shown['fen']==fen else result)
+            lookahead = self.predict_continuations.isChecked() and self.prediction_plies.value() > 1
+            if not ready_to_lock(result, lookahead):
+                return self.hint_filter.select(result, self.steady_arrows.isChecked())
+            if lookahead or not shown or shown['fen'] != fen:
+                shown = result
+            self._pinned_result = deepcopy(shown)
         if self._pinned_result and result and result.get('fen')==fen:
             merge_locked_suggestions(self._pinned_result, result, self.multipv.value())
         return self._pinned_result
@@ -3306,6 +3339,7 @@ class MainWindow(QMainWindow):
         self.closing = True
         self.timer.stop()
         if hasattr(self,'autosave_timer'):self.autosave_timer.stop()
+        self.lookahead_dialog.close()
         self.settings_dialog.close()
         self.move_advantage.close_engine()
         self.coach_search.close_engine()

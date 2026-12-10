@@ -16,7 +16,7 @@ from . import engine_config, engine_library
 from .capture import BoardRegion,screen_key
 from .core import MAX_LOOKAHEAD_PLIES, PositionTracker,ordered_symbols
 from .engine import EngineJob,EngineSession
-from .hints import LiveHintFilter, merge_locked_suggestions
+from .hints import LiveHintFilter, merge_locked_suggestions, ready_to_lock
 from .overlay import BoardOverlay
 from .eval_overlay import EvaluationOverlay
 from .recognition import position_from_read
@@ -376,26 +376,27 @@ class MultiBoards(QObject):
         if state.error:text+=' · '+state.error
         card.state.setText(text)
         raw=state.result if not state.paused else None
+        predict = state.limits.get('predict_continuations', w.predict_continuations.isChecked())
+        count = state.limits.get('prediction_plies', w.prediction_plies.value())
+        lookahead = predict and count > 1
         if not w.stick_to_move.isChecked():state.pinned=None
-        elif state.pinned is None and raw:
+        elif state.pinned is None and raw and ready_to_lock(raw, lookahead):
             previous=state.hint_filter.displayed
-            state.pinned=deepcopy(previous if previous and previous['fen']==board.fen() else raw)
-        shown=state.pinned if w.stick_to_move.isChecked() else state.hint_filter.select(raw,w.steady_arrows.isChecked())
+            state.pinned=deepcopy(previous if not lookahead and previous and previous['fen']==board.fen() else raw)
+        shown=state.pinned or state.hint_filter.select(raw,w.steady_arrows.isChecked())
         if state.pinned and raw:
             merge_locked_suggestions(state.pinned, raw, state.limits.get('multipv', w.multipv.value()))
         arrows=[]
         current=(board.turn==bottom) if w.only_my_color.isChecked() else (w.show_white.isChecked() if board.turn else w.show_black.isChecked())
         other=not w.only_my_color.isChecked() and (w.show_black.isChecked() if board.turn else w.show_white.isChecked())
         if shown and shown['fen']==board.fen():
-            lead=shown['lines'][0];locked=w.stick_to_move.isChecked()
+            lead=shown['lines'][0];locked=state.pinned is not None
             card.move.setText(lead['simple']+(' · locked' if locked else '') if current else 'Waiting for your turn' if w.only_my_color.isChecked() else 'Suggestions hidden')
             for rank,line in enumerate(shown['lines'][:min(w.arrow_count.value(),w.multipv.value())],1):
                 if current and w.visible_rank(rank):arrows.append({'move':chess.Move.from_uci(line['move']),
                     'color':state.arrow_color if state.arrow_color and rank==1 else w.recommendation_color(rank)})
             continuation = []
-            if current and w.rank_best.isChecked() and state.limits.get(
-                    'predict_continuations', w.predict_continuations.isChecked()):
-                count = state.limits.get('prediction_plies', w.prediction_plies.value())
+            if current and w.rank_best.isChecked() and predict:
                 continuation = w.add_lookahead_arrows(
                     arrows, board, lead.get('pv_moves', []), count, white_bottom=bottom)
             if other and w.show_reply.isChecked() and w.rank_best.isChecked() and lead.get('reply_move') and len(continuation) < 2:

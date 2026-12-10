@@ -45,6 +45,35 @@ public class PhoneBoardLayoutTest {
    assertNull(reader.classify(phone,new Rect(0,686,1080,1650),"Auto"));board.recycle();phone.recycle();
   }
  }
+ @Test public void blueTexturedBoardIsFoundAndTracksBothSides() throws Exception {
+  try (InputStream in=getClass().getClassLoader().getResourceAsStream("fixtures/chesscom-blue-textured.webp");
+       BoardReader reader=new BoardReader(RuntimeEnvironment.getApplication())) {
+   Bitmap board=BitmapFactory.decodeStream(in).copy(Bitmap.Config.ARGB_8888,true);
+   BoardReader.Read read=null;
+   String[] positions={START,"rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR",
+       "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR"};
+   for(int i=0;i<positions.length;i++){
+    Bitmap phone=layout(board,480,850,48,240,384);
+    try {
+     read=i==0?reader.read(phone,null,"Auto"):reader.track(phone,read.rect(),"Auto");
+     assertNotNull(reader.diagnostic,read);
+     assertEquals(positions[i],read.placement());
+     assertTrue(read.whiteBottom());
+    } finally { phone.recycle(); }
+    if(i==0)exchangePawnSquares(board,6,4);
+    if(i==1)exchangePawnSquares(board,1,3);
+   }
+   board.recycle();
+  }
+ }
+ private static void exchangePawnSquares(Bitmap board,int firstRow,int secondRow){
+  int size=board.getWidth()/8, file=4*size;
+  int[] first=new int[size*size],second=new int[size*size];
+  board.getPixels(first,0,size,file,firstRow*size,size,size);
+  board.getPixels(second,0,size,file,secondRow*size,size,size);
+  board.setPixels(first,0,size,file,secondRow*size,size,size);
+  board.setPixels(second,0,size,file,firstRow*size,size,size);
+ }
  @Test public void discoveryFindsPiecesDespiteAnotherEmptyCheckerboard()throws Exception{
   try(InputStream in=getClass().getClassLoader().getResourceAsStream("fixtures/chesscom-starting-board.png");BoardReader reader=new BoardReader(RuntimeEnvironment.getApplication())){
    Bitmap board=BitmapFactory.decodeStream(in),phone=layout(board,1080,2340,100,1250,850);Canvas canvas=new Canvas(phone);Paint paint=new Paint();

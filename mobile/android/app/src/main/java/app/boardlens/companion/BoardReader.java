@@ -12,6 +12,19 @@ final class BoardReader implements AutoCloseable {
     Read(Rect r,String p,boolean b,float c){this(r,p,b,c,BoardGeometry.rectangle(r.left,r.top,r.right,r.bottom));}
   }
 
+  private record Tiles(char[] symbols, float[] confidence, float minimum, float mean) {
+    boolean reliable() {
+      return minimum >= .70f && mean >= .90f && plausible(symbols);
+    }
+
+    boolean agreesWith(Tiles original) {
+      for (int i = 0; i < symbols.length; i++) {
+        if (original.confidence[i] >= .90f && symbols[i] != original.symbols[i]) return false;
+      }
+      return true;
+    }
+  }
+
   String diagnostic = "";
   private final OrtEnvironment env = OrtEnvironment.getEnvironment();
   private final OrtSession session;
@@ -88,50 +101,27 @@ final class BoardReader implements AutoCloseable {
     int[] pixels = new int[65536];
     small.getPixels(pixels, 0, 256, 0, 0, 256, 256);
     double gridScore = checker(pixels, 256, 256, 0, 0, 256);
-    if (gridScore < .90) {
-      diagnostic = "grid=" + gridScore;
-      if (small != crop) small.recycle();
-      if (crop != image) crop.recycle();
-      return null;
-    }
-    float[] input = new float[64 * 1024];
-    for (int row = 0; row < 8; row++)
-      for (int col = 0; col < 8; col++)
-        for (int y = 0; y < 32; y++)
-          for (int x = 0; x < 32; x++) {
-            int pixel = pixels[(row * 32 + y) * 256 + col * 32 + x];
-            input[((7 - row) * 8 + col) * 1024 + y * 32 + x] =
-                (Color.red(pixel) * .299f + Color.green(pixel) * .587f + Color.blue(pixel) * .114f)
-                    / 255f;
-          }
     if (small != crop) small.recycle();
     if (crop != image) crop.recycle();
-    char[] chars = new char[64];
-    float sum = 0, min = 1;
-    String labels = ".KQRBNPkqrbnp";
-    try (OnnxTensor tensor =
-            OnnxTensor.createTensor(env, FloatBuffer.wrap(input), new long[] {64, 1024});
-        OrtSession.Result output = session.run(Collections.singletonMap("tiles", tensor))) {
-      float[][] probs = (float[][]) output.get(0).getValue();
-      for (int i = 0; i < 64; i++) {
-        int best = 0;
-        for (int j = 1; j < 13; j++) if (probs[i][j] > probs[i][best]) best = j;
-        float confidence = probs[i][best];
-        sum += confidence;
-        min = Math.min(min, confidence);
-        chars[(7 - i / 8) * 8 + i % 8] = labels.charAt(best);
-      }
-    }
-    if (min < .70f || sum / 64 < .90f) {
-      diagnostic = "min=" + min + ", mean=" + sum / 64 + ", symbols=" + new String(chars);
+    if (gridScore < .90) {
+      diagnostic = "grid=" + gridScore;
       return null;
     }
-    int wk = 0, bk = 0, wp = 0, bp = 0;
+    Tiles tiles = classifyTiles(pixels, false);
+    if (!tiles.reliable() && tiles.mean >= .85f && hasBlueSquares(pixels)) {
+      // The blue channel reduces the texture's contrast while keeping the gray pieces visible.
+      Tiles retry = classifyTiles(pixels, true);
+      if (retry.reliable() && retry.agreesWith(tiles)) tiles = retry;
+    }
+    if (!tiles.reliable()) {
+      diagnostic = "min=" + tiles.minimum + ", mean=" + tiles.mean + ", symbols=" + new String(tiles.symbols);
+      return null;
+    }
+    char[] chars = tiles.symbols;
+    int wp = 0, bp = 0;
     float wy = 0, by = 0;
     for (int i = 0; i < 64; i++) {
       char c = chars[i];
-      if (c == 'K') wk++;
-      if (c == 'k') bk++;
       if (c == 'P') {
         wp++;
         wy += i / 8;
@@ -140,10 +130,6 @@ final class BoardReader implements AutoCloseable {
         bp++;
         by += i / 8;
       }
-    }
-    if (wk != 1 || bk != 1 || !plausible(chars)) {
-      diagnostic = "king counts=" + wk + "," + bk;
-      return null;
     }
     boolean bottom = true;
     if (orientation.equals("White at bottom")) bottom = true;
@@ -177,12 +163,60 @@ final class BoardReader implements AutoCloseable {
       if (row < 7) placement.append('/');
     }
     diagnostic = "";
-    return new Read(new Rect(r), placement.toString(), bottom, sum / 64);
+    return new Read(new Rect(r), placement.toString(), bottom, tiles.mean);
+  }
+
+  private Tiles classifyTiles(int[] pixels, boolean blueChannel) throws OrtException {
+    float[] input = new float[64 * 1024];
+    for (int y = 0; y < 256; y++) {
+      for (int x = 0; x < 256; x++) {
+        int pixel = pixels[y * 256 + x];
+        float level = blueChannel ? Color.blue(pixel)
+            : Color.red(pixel) * .299f + Color.green(pixel) * .587f + Color.blue(pixel) * .114f;
+        int tile = (7 - y / 32) * 8 + x / 32;
+        input[tile * 1024 + y % 32 * 32 + x % 32] = level / 255f;
+      }
+    }
+    char[] symbols = new char[64];
+    float[] confidence = new float[64];
+    float sum = 0, minimum = 1;
+    String labels = ".KQRBNPkqrbnp";
+    try (OnnxTensor tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(input), new long[] {64, 1024});
+        OrtSession.Result output = session.run(Collections.singletonMap("tiles", tensor))) {
+      float[][] probabilities = (float[][]) output.get(0).getValue();
+      for (int i = 0; i < 64; i++) {
+        float[] tile = probabilities[i];
+        int best = 0;
+        for (int j = 1; j < labels.length(); j++) if (tile[j] > tile[best]) best = j;
+        int square = (7 - i / 8) * 8 + i % 8;
+        symbols[square] = labels.charAt(best);
+        confidence[square] = tile[best];
+        sum += tile[best];
+        minimum = Math.min(minimum, tile[best]);
+      }
+    }
+    return new Tiles(symbols, confidence, minimum, sum / 64);
+  }
+
+  private static boolean hasBlueSquares(int[] pixels) {
+    int blueCorners = 0;
+    int[] offsets = {4, 27};
+    for (int row = 0; row < 8; row++) {
+      for (int col = 0; col < 8; col++) {
+        for (int y : offsets) {
+          for (int x : offsets) {
+            int pixel = pixels[(row * 32 + y) * 256 + col * 32 + x];
+            if (Color.blue(pixel) - Color.red(pixel) >= 30) blueCorners++;
+          }
+        }
+      }
+    }
+    return blueCorners > 128;
   }
 
   static boolean plausible(char[] shown){
     int white=0,black=0,wp=0,bp=0,wk=-1,bk=-1;
-    for(int i=0;i<64;i++){char ch=shown[i];if(ch=='.')continue;if(Character.isUpperCase(ch))white++;else black++;if(ch=='P')wp++;if(ch=='p')bp++;if((ch=='P'||ch=='p')&&(i<8||i>=56))return false;if(ch=='K')wk=i;if(ch=='k')bk=i;}
+    for(int i=0;i<64;i++){char ch=shown[i];if(ch=='.')continue;if(Character.isUpperCase(ch))white++;else black++;if(ch=='P')wp++;if(ch=='p')bp++;if((ch=='P'||ch=='p')&&(i<8||i>=56))return false;if(ch=='K'){if(wk>=0)return false;wk=i;}if(ch=='k'){if(bk>=0)return false;bk=i;}}
     return white<=16&&black<=16&&wp<=8&&bp<=8&&wk>=0&&bk>=0&&(Math.abs(wk/8-bk/8)>1||Math.abs(wk%8-bk%8)>1);
   }
 

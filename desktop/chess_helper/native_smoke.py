@@ -20,6 +20,11 @@ def begin(app,window,path):
         fixture=Path(__file__).parent.parent/'tests/fixtures/chesscom-italian-white.png';read=Recognizer().scan(cv2.imread(str(fixture)))
         assert read is not None,'Bundled board model did not recognize the fixture'
         report['recognized_fen']=position_from_read(read)[0].board_fen()
+        textured=cv2.imread(str(fixture.with_name('chesscom-blue-textured.webp')))
+        frame=cv2.copyMakeBorder(textured,120,136,237,359,cv2.BORDER_CONSTANT,value=(71,47,23))
+        boards=Recognizer().scan_all(frame)
+        assert len(boards)==1 and position_from_read(boards[0])[0].fen()==chess.STARTING_FEN, 'Textured board recognition failed'
+        report['blue_textured_board']=True
         window.source.setCurrentIndex(0);window.seconds.setValue(.15);window.threads.setValue(1)
         window.new_game()
         window.maia_variation.setChecked(True)
@@ -48,9 +53,15 @@ def begin(app,window,path):
                     position.push_uci(uci)
                 if first_move is None:
                     first_move = move
+                    window.lookahead_button.click()
+                    assert window.lookahead_dialog.isVisible(), 'Look ahead toolbar popup did not open'
+                    assert window.prediction_plies.isVisible(), 'Look ahead move selector was hidden'
                     window.prediction_plies.setValue(6)
                     return
                 assert move == first_move, 'Changing Look ahead replaced the first move'
+                assert window.lookahead_dialog.isVisible(), 'Look ahead closed while updating the line'
+                window.lookahead_dialog.accept()
+                report['lookahead_popup'] = True
                 for compact in (True, False):
                     window.toggle_compact(compact)
                     plies = [arrow['lookahead_ply'] for arrow in window.board_view.arrows if 'lookahead_ply' in arrow]

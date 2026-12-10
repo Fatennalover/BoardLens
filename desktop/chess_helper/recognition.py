@@ -10,7 +10,7 @@ import numpy as np
 
 from .core import board_from_symbols, ordered_symbols
 from .detection import grid_candidates,refine_grid
-from .vision import Detection, checker_score, complete_grid
+from .vision import Detection, board_colors, checker_score, complete_grid
 from .coordinates import rank_orientation
 
 LABELS = ".KQRBNPkqrbnp"
@@ -109,16 +109,29 @@ class Recognizer:
         gray = image[...,2].astype(np.float32)*.299 + image[...,1].astype(np.float32)*.587 + image[...,0].astype(np.float32)*.114
         probabilities = self._classify(gray, cv2.INTER_LINEAR)
         result = self._read_result(image, probabilities, white_bottom)
-        if not result.meets(self.quality) and min(gray.shape) >= 768 and result.confidence.mean() >= .85:
+        if result.meets(self.quality) or result.confidence.mean() < .85:
+            return result
+        if min(gray.shape) >= 768:
             # Retina downsampling can alias small decorations into piece edges.
             # Retry the same grid with area sampling and retain known squares.
             retry = self._read_result(image, self._classify(gray, cv2.INTER_AREA), white_bottom)
-            if retry.meets(self.quality) and all(
-                before == after or confidence < .90
-                for before, after, confidence in zip(result.symbols, retry.symbols, result.confidence)
-            ):
+            if self._accept_retry(result, retry):
+                return retry
+        colors = board_colors(image)
+        if colors is not None and np.median(colors[..., 0] - colors[..., 2]) >= 30:
+            # Blue textures can look like piece edges in luminance. The blue
+            # channel softens that texture while retaining the gray pieces.
+            blue = image[..., 0].astype(np.float32)
+            retry = self._read_result(image, self._classify(blue, cv2.INTER_AREA), white_bottom)
+            if self._accept_retry(result, retry):
                 return retry
         return result
+
+    def _accept_retry(self, original, retry):
+        return retry.meets(self.quality) and all(
+            before == after or confidence < .90
+            for before, after, confidence in zip(original.symbols, retry.symbols, original.confidence)
+        )
 
     def read_tracked(self, image, previous=None):
         # A visually obstructed frame cannot establish a new position. If all

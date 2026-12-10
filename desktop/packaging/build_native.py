@@ -5,7 +5,7 @@ import argparse,hashlib,json,os,platform,re,shutil,stat,subprocess,sys,tempfile,
 SOURCE=Path(__file__).resolve().parents[1]
 SKIP={'.venv','.git','__pycache__','.pytest_cache','build','dist','.gradle','tests','bin','obj'}
 def included(path):
- if path.as_posix()=='tests/fixtures/chesscom-italian-white.png':return True
+ if path.as_posix() in ('tests/fixtures/chesscom-italian-white.png','tests/fixtures/chesscom-blue-textured.webp'):return True
  return not any(p in SKIP for p in path.parts) and path.suffix not in ('.pyc','.p12','.keystore','.jks') and path.name not in ('.DS_Store','local.properties')
 def sha(path):
  h=hashlib.sha256()

@@ -148,6 +148,7 @@ class EngineJob:
             return None
         if reused:
             result.pop('waiting_for_analysis', None)
+            result.pop('provisional', None)
             if not settings.predict_continuations:
                 for line in result['lines']:
                     line.update(describe_continuation(board, [line['move']]))
@@ -194,14 +195,15 @@ class EngineJob:
             while pending and not self.cancelled.is_set():
                 # Complete a round of replies before deepening any one variation.
                 pending.sort(key=lambda option: len(option[0]["pv_moves"]))
-                for index, (line, position) in enumerate(pending):
+                for line, position in pending:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0 or remaining < estimate:
                         timed_out = True
                         break
                     if self.cancelled.is_set():
                         return None
-                    seconds = min(settings.seconds, budget, remaining / (len(pending)-index))
+                    unsearched = sum(target - len(candidate["pv_moves"]) for candidate, _ in waiting())
+                    seconds = min(settings.seconds, budget, remaining / unsearched)
                     limits = replace(settings, multipv=1, seconds=seconds, predict_continuations=False,
                                      mode="Time + depth" if settings.mode == "Depth" else settings.mode)
                     try:
@@ -221,7 +223,6 @@ class EngineJob:
                         for uci in extension:
                             position.push_uci(uci)
                         line.update(describe_continuation(board, current + extension))
-                        publish()
                     except (ValueError, chess.engine.EngineError, TimeoutError) as error:
                         line["prediction_error"] = str(error)
                 if timed_out:

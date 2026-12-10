@@ -80,7 +80,7 @@ def test_lock_keeps_four_suggestions_replies_and_lookahead(qt):
                                 'score': score, 'depth': 12})
             return summarize(board, entries, 'test engine')
 
-        w.engine_progress(w.generation, search('e2e4'))
+        w.engine_progress(w.generation, dict(search('e2e4'), primary_complete=True))
         complete = search('d2d4 d7d5', 'g1f3 d7d5', 'e2e4 e7e5 g1f3 b8c6', 'c2c4 e7e5')
         w.engine_finished(w.generation, complete, '')
         expected = ['e2e4', 'd2d4', 'g1f3', 'c2c4']
@@ -103,5 +103,24 @@ def test_lock_keeps_four_suggestions_replies_and_lookahead(qt):
         assert [a['move'].uci() for a in w.board_view.arrows if not a.get('lookahead_ply')] == expected[1:]
         w.prediction_plies.setValue(2)
         assert [a['lookahead_ply'] for a in w.board_view.arrows if a.get('lookahead_ply')] == [1, 2]
+    finally:
+        w.close()
+
+
+def test_early_arrow_does_not_lock_out_a_completed_lookahead_line(qt):
+    w = MainWindow()
+    try:
+        w.stick_to_move.setChecked(True)
+        w.predict_continuations.setChecked(True)
+        w.prediction_plies.setValue(6)
+        w.recommendation_preset(1)
+        board = w.tracker.board
+        w.engine_progress(w.generation, result(board, 'e2e4'))
+        assert w._pinned_result is None
+        moves = list(map(chess.Move.from_uci, ('d2d4', 'd7d5', 'c2c4', 'e7e6', 'b1c3', 'g8f6')))
+        complete = summarize(board, [{'pv': moves}], 'Fixture', allow_unscored=True)
+        w.engine_finished(w.generation, complete, '')
+        assert w._pinned_result['lines'][0]['move'] == 'd2d4'
+        assert [arrow['move'] for arrow in w.board_view.arrows] == moves
     finally:
         w.close()

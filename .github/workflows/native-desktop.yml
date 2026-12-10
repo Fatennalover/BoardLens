@@ -66,6 +66,7 @@ jobs:
           if (Test-Path $report) { Get-Content $report }
           if ($p.ExitCode -ne 0) { throw 'Native launcher self-test failed' }
           $result = Get-Content $report | ConvertFrom-Json
+          if (-not $result.blue_textured_board) { throw 'Blue textured board recognition failed' }
           if (-not $result.legal_move -or $result.error -or $result.console_window -ne 0 -or -not $result.human_variation.enabled -or $result.human_variation.plies -ne 6 -or -not $result.human_variation.compact_arrows) { throw ($result | ConvertTo-Json) }
           Get-Content $report
       - name: Test Mac GUI app
@@ -78,7 +79,7 @@ jobs:
           report=Path('native-dist/smoke.json').resolve()
           subprocess.run([str(Path(data['app_path'])/'Contents/MacOS/BoardLens'),'--self-test',str(report)],check=True,timeout=180)
           result=json.loads(report.read_text())
-          assert result['legal_move'] and not result.get('error'),result
+          assert result['legal_move'] and result['blue_textured_board'] and not result.get('error'),result
           print(json.dumps(result,indent=2))
           PY
       - name: Test optional LC0 on Windows
@@ -140,7 +141,7 @@ jobs:
               extra.append(str(reader))
           fields=('version','platform','architecture','autoplay_test','asset','sha256','dmg_asset','dmg_sha256')
           data={key:data[key] for key in fields if key in data}
-          data['smoke']={'legal_move':True}
+          data['smoke']={'legal_move':True,'blue_textured_board':smoke['blue_textured_board']}
           metadata=Path('native-dist')/('native-'+os.environ['BOARDLENS_PLATFORM']+'.json')
           metadata.write_text(json.dumps(data,indent=2))
           subprocess.run(['gh','release','upload',tag,str(asset),str(metadata),*extra,'--clobber'],check=True)

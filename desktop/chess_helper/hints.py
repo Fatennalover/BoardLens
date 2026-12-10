@@ -2,6 +2,10 @@
 from copy import deepcopy
 import time
 
+
+def ready_to_lock(result, lookahead):
+    return not lookahead or not result.get('provisional') or result.get('primary_complete', False)
+
 class LiveHintFilter:
     def __init__(self,hold=.25):self.hold=hold;self.reset()
     def reset(self):
@@ -31,9 +35,16 @@ def merge_continuation(displayed,incoming):
     by_move={line['move']:line for line in incoming.get('lines',[])}
     for line in displayed.get('lines',[]):
         newer=by_move.get(line['move'])
-        if newer and len(newer.get('pv_moves',[]))>len(line.get('pv_moves',[])):
-            for key in ('pv','pv_moves','reply','reply_move','reply_simple','future_move','future_simple','prediction'):
+        if not newer:
+            continue
+        old_length, new_length = len(line.get('pv_moves', [])), len(newer.get('pv_moves', []))
+        if new_length > old_length:
+            for key in ('pv','pv_moves','reply','reply_move','reply_simple','future_move','future_simple'):
                 if key in newer:line[key]=newer[key]
+        if new_length >= old_length:
+            for key in ('prediction', 'reply_status'):
+                if key in newer:
+                    line[key] = newer[key]
 
 
 def merge_locked_suggestions(locked, incoming, count):

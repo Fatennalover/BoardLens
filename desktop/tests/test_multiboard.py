@@ -92,7 +92,7 @@ def test_each_secondary_board_keeps_its_own_locked_suggestions(qt,monkeypatch,re
     w.stick_to_move.setChecked(True)
     for state,move in zip(w.multi.states,('e2e4','g1f3')):
         result=summarize(state.tracker.board,[{'pv':[chess.Move.from_uci(move)],'score':chess.engine.PovScore(chess.engine.Cp(20),chess.WHITE)}],'test')
-        w.multi.finished(state,state.generation,result,'',True)
+        w.multi.finished(state,state.generation,dict(result, primary_complete=True),'',True)
     before=[s.card.move.text() for s in w.multi.states]
     for state in w.multi.states:
         newer=summarize(state.tracker.board,[{'pv':[chess.Move.from_uci('d2d4')],'score':chess.engine.PovScore(chess.engine.Cp(-30),chess.WHITE)}],'test')
@@ -248,4 +248,52 @@ def test_shortening_lookahead_keeps_live_arrows_during_recalculation(qt, monkeyp
         assert [len(arrows) for arrows in browser_arrows()] == [2, 2]
     finally:
         finish.set()
+        w.close()
+
+
+@pytest.mark.parametrize("temporarily_unavailable", [False, True])
+def test_live_lookahead_extends_four_visible_moves_to_six(qt, monkeypatch, temporarily_unavailable):
+    from chess_helper.direct_boards import BrowserReader
+    from chess_helper.engine import EngineJob
+    from test_app_engine import wait
+
+    w = prepare(qt, monkeypatch)
+    try:
+        w.browser_reader = BrowserReader(port=0)
+        w.overlay_enabled.setChecked(True)
+        w.prediction_plies.setValue(4)
+        board = chess.Board()
+        frames = w.browser_reader.accept({"source": "fixture", "visible": True, "focused": True,
+                                         "boards": [{"index": 0, "fen": board.fen(), "white_bottom": True}]})
+        w.live_finished(w._live_token, frames, "")
+        moves = list(map(chess.Move.from_uci, ("e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6")))
+        partial = summarize(board, [{"pv": moves[:4]}], "Fixture", allow_unscored=True)
+        w.job = EngineJob()
+        w.engine_progress(w.generation, dict(partial, primary_complete=True, continuation_pending=True))
+        assert len(w.board_view.arrows) == 4 and w.result["provisional"]
+        if temporarily_unavailable:
+            w.live_finished(w._live_token, None, "")
+
+        positions = []
+
+        def followup(job, engine, position, settings):
+            positions.append(position.ply())
+            return summarize(position, [{"pv": [moves[position.ply()]]}], "Fixture", allow_unscored=True)
+
+        monkeypatch.setattr(w, "suggest", lambda **kwargs: MainWindow.suggest(w, **kwargs))
+        monkeypatch.setattr(w, "analysis_command", lambda: "fixture")
+        monkeypatch.setattr(w.evaluations, "request", lambda board: None)
+        monkeypatch.setattr(EngineJob, "run", lambda job, path, position, settings: job._search(None, position, settings))
+        monkeypatch.setattr(EngineJob, "_search_once", followup)
+        w.prediction_plies.setValue(6)
+        assert [arrow["move"] for arrow in w.board_view.arrows] == moves[:4]
+        if temporarily_unavailable:
+            assert w.job is None
+            w.live_finished(w._live_token, frames, "")
+        wait(qt, lambda: w.job is None and len(w.board_view.arrows) == 6)
+        w.publish_reader_hints()
+        hints, = w.browser_reader.hints.values()
+        assert [arrow["move"] for arrow in hints["arrows"]] == [move.uci() for move in moves]
+        assert positions == [4, 5]
+    finally:
         w.close()

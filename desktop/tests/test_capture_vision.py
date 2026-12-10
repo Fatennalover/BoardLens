@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import chess
 import cv2
 import numpy as np
@@ -73,6 +75,37 @@ def test_king_decoration_can_cross_into_an_empty_square(render_board, monkeypatc
     assert read.reliable
     assert not read.white_bottom
     assert read.symbols == ordered_symbols(board, False)
+
+
+def test_blue_textured_board_can_be_found_and_tracked():
+    from chess_helper.recognition import Recognizer, position_from_read
+
+    image = cv2.imread(str(Path(__file__).parent / "fixtures/chesscom-blue-textured.webp"))
+    size = image.shape[0]
+    frame = np.full((640, 980, 3), (71, 47, 23), np.uint8)
+    frame[121:121 + size, 237:237 + size] = image
+    recognizer = Recognizer()
+    [initial] = recognizer.scan_all(frame)
+    assert abs(initial.detection.x - 237) <= 2
+    assert abs(initial.detection.y - 121) <= 2
+    assert abs(initial.detection.size - size) <= 2
+    assert position_from_read(initial)[0].fen() == chess.STARTING_FEN
+
+    board = chess.Board()
+    tile = size // 8
+    reference = initial
+    for uci, first_row, second_row in (("e2e4", 6, 4), ("e7e5", 1, 3)):
+        # Exchange squares of the same color to replay a double pawn push.
+        first = image[first_row * tile:(first_row + 1) * tile, 4 * tile:5 * tile]
+        second = image[second_row * tile:(second_row + 1) * tile, 4 * tile:5 * tile]
+        saved = first.copy()
+        first[:] = second
+        second[:] = saved
+        previous, _ = position_from_read(reference)
+        current, reference = recognizer.read_tracked(image.copy(), reference)
+        assert current is not None and current.reliable
+        board.push_uci(uci)
+        assert position_from_read(current, previous=previous)[0].fen() == board.fen()
 
 
 def test_retina_retry_preserves_confident_pieces(monkeypatch):
