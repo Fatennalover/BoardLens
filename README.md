@@ -11,9 +11,7 @@ No paid AI subscription is required. Normal recognition and engine analysis run 
 
 ### Read a textured board on desktop
 
-Use **Capture → Open screenshot…** to analyze a complete board image. The blue textured board and gray pieces below are supported by the desktop and Android screen readers.
-
-<img src="desktop/tests/fixtures/chesscom-blue-textured.webp" alt="Blue textured chessboard with gray pieces" width="192">
+Use **Capture → Open screenshot…** to analyze a complete board image. The desktop and Android screen readers support the blue textured board and gray pieces.
 
 ![BoardLens on macOS after reading the textured board, with a numbered Stockfish continuation](docs/images/desktop-mac.png)
 
