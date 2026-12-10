@@ -25,7 +25,7 @@ Open **Review game** to analyze your recorded moves with Stockfish or another co
 
 ### Android 1.9.21
 
-<p align="center"><img src="docs/images/android-practice.png" alt="Android Practice board with a side-to-move picker and a Stockfish arrow" width="280"> <img src="docs/images/android-game-review.png" alt="Android Game Review with a selectable engine continuation" width="280"></p>
+<p align="center"><img src="docs/images/android-practice.png" alt="Android Practice after importing the blue textured board" width="280"> <img src="docs/images/android-game-review.png" alt="Android Game Review with a selectable engine continuation" width="280"></p>
 
 Open **Practice and review** to play on an editable board or import a screenshot. On **Phone screen**, tap **Open in Practice** to copy your last scan and its recorded moves. Choose **Side to move**, use **Auto suggest** for arrows, and open **Review game** to step through played moves or generate an engine continuation.
 
